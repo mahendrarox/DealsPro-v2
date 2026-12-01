@@ -593,6 +593,15 @@ jobs:
           # makes would not start any further workflow run, so CI would
           # never begin on the pull requests it opens.
           #
+          #
+          # The action mints its git token with only contents, pull
+          # requests, and issues write by default, so it cannot push
+          # workflow files even though the Claude GitHub App installation
+          # grants `workflows: write` (Issue #20 root cause, Nov 30).
+          # Request it here so Claude can create or update
+          # `.github/workflows/*`.
+          additional_permissions: |
+            workflows: write
           # Authentication to Claude: OAuth first, API key as the fallback.
           # The action accepts either and, with both set, leaves the choice
           # to the CLI, so the preference is made explicit here rather than
