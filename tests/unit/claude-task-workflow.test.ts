@@ -242,6 +242,9 @@ function finalize(env: Record<string, string> = {}, fx: Fixtures = {}): Result {
       WINDOW_START: String(WSTART),
       WINDOW_END: String(WEND),
       TRUSTED_PR_AUTHORS: TRUSTED_LIST,
+      // Issue #20: finalize also needs the gate result and the publish result.
+      VALIDATION: "passed",
+      PUBLISH_RESULT: "success",
       ...env,
     },
     { comments: [marker(BRANCH_A1)], labels: ["approved-task", "building"], ...fx },
@@ -272,12 +275,15 @@ before(() => {
 });
 
 describe("claude-task.yml: the harness lifts the real scripts", () => {
-  it("extracts all five run steps", () => {
+  it("extracts every run step", () => {
     assert.deepEqual(
       [...steps.keys()].sort(),
       [
         "Claim the Issue",
+        "Look for the pushed branch",
+        "Open the pull request",
         "Preflight",
+        "Run the pre-PR gate",
         "Release the Issue if this run failed",
         "Release the Issue if this run was cancelled",
         "Verify the result, then release the Issue",
@@ -709,6 +715,8 @@ describe("Issue #10: a superseded run must not touch the Issue", () => {
         WINDOW_START: String(WSTART),
         WINDOW_END: String(WEND),
         TRUSTED_PR_AUTHORS: TRUSTED_LIST,
+        VALIDATION: "passed",
+        PUBLISH_RESULT: "success",
         GITHUB_RUN_ID: OLD,
       },
       { prs: [pr(BRANCH_OLD)] },
@@ -809,6 +817,8 @@ describe("Issue #10: the ordinary chain still reaches ready-for-review", () => {
         WINDOW_START: pre.outputs.window_start,
         WINDOW_END: pre.outputs.window_end,
         TRUSTED_PR_AUTHORS: TRUSTED_LIST,
+        VALIDATION: "passed",
+        PUBLISH_RESULT: "success",
         GITHUB_RUN_ID: RUN,
       },
       { prs: [pr(branch, { createdAt: created })] },
@@ -861,6 +871,8 @@ describe("Issue #10: the ordinary chain still reaches ready-for-review", () => {
         WINDOW_START: pre.outputs.window_start,
         WINDOW_END: pre.outputs.window_end,
         TRUSTED_PR_AUTHORS: TRUSTED_LIST,
+        VALIDATION: "passed",
+        PUBLISH_RESULT: "success",
         GITHUB_RUN_ID: RUN,
       },
       { prs: [] },

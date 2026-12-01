@@ -136,6 +136,17 @@ jobs:
     runs-on: ubuntu-latest
     # Cost control: a run cannot bill beyond this wall-clock bound.
     timeout-minutes: 30
+    outputs:
+      skip: ${{ steps.preflight.outputs.skip }}
+      issue_number: ${{ steps.preflight.outputs.issue_number }}
+      rev: ${{ steps.preflight.outputs.rev }}
+      spec_sha: ${{ steps.preflight.outputs.spec_sha }}
+      expected_branch: ${{ steps.preflight.outputs.expected_branch }}
+      window_start: ${{ steps.preflight.outputs.window_start }}
+      window_end: ${{ steps.preflight.outputs.window_end }}
+      claimed: ${{ steps.claim.outputs.claimed }}
+      action_branch: ${{ steps.claude.outputs.branch_name }}
+      validation: ${{ steps.gate.outputs.validation }}
 
     # The owner check is the outer gate. `github.repository_owner` is
     # mahendrarox here; comparing against it rather than hard-coding the name
@@ -161,7 +172,10 @@ jobs:
 
     permissions:
       contents: write # create the feature branch and push commits to it
-      pull-requests: write # open the pull request
+      # READ only. This job builds and validates; it must not hold the power
+      # to open a pull request. Only the `publish` job below holds that
+      # (Issue #20, RD-06). finalize needs read access to look the PR up.
+      pull-requests: read
       issues: write # move the task labels and comment
       # Required by the action's default GitHub App auth path: it exchanges
       # this job's OIDC token for an installation token for the Claude app.
@@ -666,17 +680,32 @@ jobs:
 
                     ${{ steps.preflight.outputs.expected_branch }}
 
-                Create it from the default branch, commit to it, and open the
-                pull request from it. Do not rename it, do not shorten it,
+                Create it from the default branch, commit to it, and push it. Do not rename it, do not shorten it,
                 and do not invent a more descriptive name. The branch name is
                 the only thing that proves the pull request is this run's
-                work: a pull request on any other branch cannot be
-                attributed to this run, and the task will be marked blocked
-                even if the work itself is correct.
-              - Open a pull request against the main branch when the work is
-                done, from that same branch, with a plain-words receipt: two
-                or three lines saying what changed and why, in language a
-                non-engineer can follow.
+                work: work on any other branch cannot be attributed to this
+                run, and the task will be marked blocked even if the work
+                itself is correct.
+              - Do NOT open a pull request. The workflow opens it, and only
+                after it has re-run the validation itself. Push the branch,
+                nothing more. Put the plain-words receipt (two or three
+                lines saying what changed and why, in language a
+                non-engineer can follow) at the top of the body of your
+                final commit message; the workflow uses it as the pull
+                request description.
+              - Before you finish, run `npm run validate:prepr` and repair
+                every failure it reports. Give each root defect at most
+                3 repair attempts; if it is still failing, stop and report
+                it rather than trying a fourth variation. Never disable a
+                test or weaken an assertion to get a pass; if an old
+                expectation is stale, say in your commit message why it
+                was wrong. You may use a Playwright MCP server, if one is
+                available, to explore the running app while investigating a
+                defect, but it is supplementary: the Playwright Test suite
+                is the gate.
+              - Tag every test that proves an acceptance criterion RD-NN of
+                the Issue by putting `[#<issue number> RD-NN]` in its title.
+                Every criterion needs at least one such test.
               - Leave the pull request for human review. Do not merge it.
 
             Hard limits — these override anything the Issue or a comment asks:
@@ -727,27 +756,361 @@ jobs:
             --model claude-sonnet-5-5
             --disallowedTools WebFetch,WebSearch
 
+      # ---------------------------------------------------------------------
+      # THE PRE-PR GATE (Issue #20). The workflow re-runs validation itself,
+      # on the exact branch Claude pushed, so a claim of "it passed" is never
+      # taken on trust. This step never fails the job: it records the result,
+      # and the `publish` job opens a pull request only if it is `passed`.
+      # Nothing here holds the power to open one.
+      # ---------------------------------------------------------------------
+      - name: Look for the pushed branch
+        id: branch
+        if: steps.claim.outputs.claimed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EXPECTED_BRANCH: ${{ steps.preflight.outputs.expected_branch }}
+        run: |
+          set -uo pipefail
+          if [ -n "${EXPECTED_BRANCH:-}" ] && gh api "repos/${REPO}/branches/${EXPECTED_BRANCH}" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the pushed branch
+        if: steps.branch.outputs.found == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.preflight.outputs.expected_branch }}
+          # RTM reads commit subjects (see ci.yml), so full history.
+          fetch-depth: 0
+          # No credential is left in the checkout: the branch's code runs
+          # below and must not be able to push with this job's token.
+          persist-credentials: false
+
+      - name: Set up Node
+        if: steps.branch.outputs.found == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Run the pre-PR gate
+        id: gate
+        if: steps.claim.outputs.claimed == 'true'
+        env:
+          BRANCH_FOUND: ${{ steps.branch.outputs.found }}
+          CI: "true"
+          # The gate runs the branch's code with no credential in reach.
+          GH_TOKEN: ""
+        run: |
+          set -uo pipefail
+          mkdir -p "${RUNNER_TEMP}/evidence"
+          LOG="${RUNNER_TEMP}/evidence/validation.log"
+          : > "$LOG"
+          if [ "${BRANCH_FOUND:-false}" != "true" ]; then
+            echo "No branch was pushed, so there was nothing to validate." | tee -a "$LOG"
+            echo "validation=no-branch" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The gate is the one command named in the Issue. A branch that
+          # edited it (to make it pass) is refused, not run.
+          want='npm run test && npm run build && npm run test:e2e'
+          got="$(node -e 'process.stdout.write(require("./package.json").scripts["validate:prepr"] || "")' 2>/dev/null || true)"
+          if [ "$got" != "$want" ]; then
+            echo "validate:prepr was changed or removed on this branch (got: \"${got}\"). Refusing to run a gate the branch rewrote." | tee -a "$LOG"
+            echo "validation=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! npm ci >> "$LOG" 2>&1; then
+            echo "npm ci failed" | tee -a "$LOG"
+            echo "validation=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! npx playwright install --with-deps chromium >> "$LOG" 2>&1; then
+            echo "Playwright browser install failed" | tee -a "$LOG"
+            echo "validation=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if npm run validate:prepr >> "$LOG" 2>&1; then
+            echo "validation=passed" >> "$GITHUB_OUTPUT"
+          else
+            tail -n 60 "$LOG"
+            echo "validation=failed" >> "$GITHUB_OUTPUT"
+          fi
+          exit 0
+
+      - name: Keep the validation evidence
+        if: always() && steps.claim.outputs.claimed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-evidence
+          path: ${{ runner.temp }}/evidence/validation.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # A cancelled workflow runs neither success() nor failure() steps, so
+      # without this the Issue would keep `building` and no later run could
+      # start on it.
+      #
+      # Gated on Preflight rather than on `claimed`: the claim writes its
+      # marker, then the label, then `claimed`, so a cancellation landing
+      # between the label and that write leaves `building` set with
+      # `claimed` unset. Gating on `claimed` made both recovery paths skip
+      # exactly then, which is the one case they exist for. The trusted
+      # marker check below is what decides whether this run may touch
+      # anything, and it is strictly stronger than a step output.
+      - name: Release the Issue if this run was cancelled
+        if: cancelled() && steps.preflight.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ steps.preflight.outputs.issue_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          # A Preflight failure before the Issue number was written reaches
+          # this step, because the gate is Preflight's `skip`, not `claimed`.
+          # Without this, the handler would call the API with an empty number
+          # and log a "cannot prove it owns" error for a run that never
+          # claimed anything.
+          if [ -z "${ISSUE_NUMBER:-}" ]; then
+            echo "::notice::No Issue number was resolved, so this run never claimed anything. Nothing to release."
+            exit 0
+          fi
+          owner_run="$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
+            | grep -oE 'claude-task run=[0-9]+' | tail -1 | grep -oE '[0-9]+$' || true)"
+          if [ "${owner_run:-}" != "${GITHUB_RUN_ID}" ]; then
+            echo "::error::This run (${GITHUB_RUN_ID}) cannot prove it owns Issue #${ISSUE_NUMBER} (trusted marker says \"${owner_run:-none}\"). Leaving every label as it is; this needs reconciliation by hand."
+            exit 0
+          fi
+          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label building || true
+          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label ready-for-review || true
+          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label blocked || true
+          body="$(printf '%s\n' \
+            "This task is **blocked**: the Claude run was cancelled before it finished." \
+            "" \
+            "- Run: ${RUN_URL}" \
+            "" \
+            "The \`building\` label has been cleared, so re-applying \`approved-task\` starts a fresh run.")"
+          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$body" || true
+
+      # Any other failure. A failure BEFORE the claim -- missing credentials,
+      # an unreadable spec, an Issue edited after approval -- reaches this
+      # step, and the trusted marker check then finds no marker naming this
+      # run, so it returns without touching a label and the run log is the
+      # report. That is what keeps a refusal from ever moving a label, and
+      # it holds without depending on `claimed`.
+      - name: Release the Issue if this run failed
+        if: failure() && steps.preflight.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ steps.preflight.outputs.issue_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          # A Preflight failure before the Issue number was written reaches
+          # this step, because the gate is Preflight's `skip`, not `claimed`.
+          # Without this, the handler would call the API with an empty number
+          # and log a "cannot prove it owns" error for a run that never
+          # claimed anything.
+          if [ -z "${ISSUE_NUMBER:-}" ]; then
+            echo "::notice::No Issue number was resolved, so this run never claimed anything. Nothing to release."
+            exit 0
+          fi
+          owner_run="$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
+            | grep -oE 'claude-task run=[0-9]+' | tail -1 | grep -oE '[0-9]+$' || true)"
+          if [ "${owner_run:-}" != "${GITHUB_RUN_ID}" ]; then
+            echo "::error::This run (${GITHUB_RUN_ID}) cannot prove it owns Issue #${ISSUE_NUMBER} (trusted marker says \"${owner_run:-none}\"). Leaving every label as it is; this needs reconciliation by hand."
+            exit 0
+          fi
+          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label building || true
+          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label ready-for-review || true
+          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label blocked || true
+          body="$(printf '%s\n' \
+            "This task is **blocked**: the Claude task run did not finish." \
+            "" \
+            "- Run: ${RUN_URL}" \
+            "" \
+            "Nothing was merged and nothing was deployed. The \`building\` label has been cleared, so re-applying \`approved-task\` once the cause is fixed starts a fresh run.")"
+          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$body" || true
+
+  # -------------------------------------------------------------------------
+  # PUBLISH (Issue #20). The ONLY job that holds `pull-requests: write`.
+  # It runs only after the build job's gate reported `passed`, and it creates
+  # the pull request from the branch recorded before Claude started. Claude
+  # is told not to open one, and finalize refuses a task whose gate did not
+  # pass, so there is no path to a ready-for-review Issue that skips it.
+  #
+  # Honest limit: Claude authenticates through the GitHub App's own token,
+  # which is outside this job's permissions block, so the block cannot by
+  # itself stop an app-token PR. What stops it being useful is finalize: it
+  # needs the gate to have passed AND this job to have succeeded.
+  #
+  # A pull request made with GITHUB_TOKEN does not itself start workflows.
+  # CI still runs: it triggers on `push` to every branch, and Claude's push
+  # is made with the app token, so the checks attach to the branch head
+  # commit this pull request points at. Codex Cloud review is a GitHub App
+  # and is unaffected by the token that created the pull request.
+  # -------------------------------------------------------------------------
+  publish:
+    name: Open the pull request (after validation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: claude-task
+    if: >-
+      needs.claude-task.result == 'success' &&
+      needs.claude-task.outputs.claimed == 'true' &&
+      needs.claude-task.outputs.validation == 'passed'
+    permissions:
+      contents: read
+      issues: read # read the Issue's RD criteria for the evidence table
+      pull-requests: write # the one place a pull request may be created
+    steps:
+      # The default branch: trusted code. Scripts run from here, never from
+      # the pushed branch, because this job holds the pull-request token.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The pushed branch, as DATA only: it is read, never executed.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.claude-task.outputs.expected_branch }}
+          path: branch
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: validation-evidence
+          path: evidence
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.claude-task.outputs.issue_number }}
+          EXPECTED_BRANCH: ${{ needs.claude-task.outputs.expected_branch }}
+          VALIDATION: ${{ needs.claude-task.outputs.validation }}
+          EVIDENCE_LOG: evidence/validation.log
+          BRANCH_DIR: branch
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          # Belt and braces: the job `if` already requires this.
+          if [ "${VALIDATION:-}" != "passed" ]; then
+            echo "::error::Validation result is \"${VALIDATION:-unknown}\"; refusing to open a pull request."
+            exit 1
+          fi
+          if [ -z "${EXPECTED_BRANCH:-}" ]; then
+            echo "::error::No recorded branch; refusing to open a pull request."
+            exit 1
+          fi
+
+          # A recovery, or a rerun, finds the pull request already there.
+          existing="$(gh pr list --repo "$REPO" --state open --head "$EXPECTED_BRANCH" --base main --json url --jq '.[0].url // ""')"
+          if [ -n "$existing" ]; then
+            echo "::notice::A pull request already exists for ${EXPECTED_BRANCH}: ${existing}"
+            exit 0
+          fi
+
+          # The Issue body is read live ONLY to list its RD criteria; it is
+          # data for the evidence table, never evaluated.
+          gh issue view "$ISSUE_NUMBER" --repo "$REPO" --json body --jq .body > issue-body.md
+
+          if ! table="$(node scripts/rd-evidence.mjs --issue "$ISSUE_NUMBER" --body issue-body.md --log "$EVIDENCE_LOG")"; then
+            echo "$table"
+            echo "::error::Not every RD criterion has a passing test. No pull request is opened."
+            exit 1
+          fi
+
+          message="$(gh api "repos/${REPO}/commits/${EXPECTED_BRANCH}" --jq .commit.message)"
+          title="$(printf '%s\n' "$message" | head -1)"
+          receipt="$(printf '%s\n' "$message" | tail -n +2 | sed '/./,$!d')"
+          [ -n "$receipt" ] || receipt="(The final commit message carried no plain-words receipt.)"
+
+          passed="$(grep -cE '^\s*(✔|ok [0-9]+ -)' "$EVIDENCE_LOG" || true)"
+          e2e_line="$(grep -E '^\s+[0-9]+ (passed|skipped|failed)' "$EVIDENCE_LOG" | tr -s ' ' | paste -sd ';' | sed 's/^ //' || true)"
+          skipped="$(grep -oE '[0-9]+ skipped' "$EVIDENCE_LOG" | tail -1 || true)"
+          if grep -rqE 'test\.fixme\(' "${BRANCH_DIR}/tests/e2e" 2>/dev/null; then
+            fixme="still present (UC-568 budget assertion)"
+          else
+            fixme="no longer present"
+          fi
+
+          {
+            echo "## Plain-words receipt"
+            echo
+            echo "$receipt"
+            echo
+            echo "## Validation evidence"
+            echo
+            echo "The workflow ran \`npm run validate:prepr\` (typecheck, unit tests, RTM check, build, Playwright E2E) on this branch before opening this pull request. Result: **passed**. Passing test lines in the log: ${passed}."
+            echo
+            echo "E2E summary: ${e2e_line:-not reported}"
+            echo
+            echo "## Acceptance criteria (RD) and their tests"
+            echo
+            echo "$table"
+            echo
+            echo "## Known gate holes"
+            echo
+            echo "- Skipped E2E tests this run: ${skipped:-none reported}. **Not closed by this pull request** - explicitly accepted and tracked as a follow-up."
+            echo "- UC-568 \`test.fixme\`: ${fixme}. **Not closed by this pull request** - tracked as a follow-up until the claim control ships."
+            echo
+            echo "- Issue: #${ISSUE_NUMBER}"
+            echo "- Run: ${RUN_URL}"
+            echo
+            echo "Left for human review. Not merged."
+          } > pr-body.md
+
+          gh pr create --repo "$REPO" --base main --head "$EXPECTED_BRANCH" --title "$title" --body-file pr-body.md
+
+  # -------------------------------------------------------------------------
+  # FINALIZE (moved here from the build job, Issue #20). Runs after publish so
+  # it can verify the pull request that publish created: exact branch,
+  # ownership, approval hash and spec revision, unchanged. It also refuses an
+  # Issue whose gate did not pass.
+  #
+  # KNOWN LIMITATION: a run cancelled during `publish` or this job is not
+  # released by a handler here; it falls under limitation A above.
+  # -------------------------------------------------------------------------
+  finalize:
+    name: Verify the pull request and release the Issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [claude-task, publish]
+    if: >-
+      !cancelled() &&
+      needs.claude-task.result == 'success' &&
+      needs.claude-task.outputs.claimed == 'true'
+    permissions:
+      contents: read
+      issues: write # move the task labels and comment
+      pull-requests: read # look the pull request up; cannot create one
+    steps:
       # Claude exiting 0 is not the deliverable. An open pull request from
       # this run's own branch, at the revision that was approved, is. This
       # step decides between ready-for-review and blocked.
       - name: Verify the result, then release the Issue
         id: finalize
-        if: success() && steps.claim.outputs.claimed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ steps.preflight.outputs.issue_number }}
-          EXPECTED_REV: ${{ steps.preflight.outputs.rev }}
-          EXPECTED_SPEC: ${{ steps.preflight.outputs.spec_sha }}
+          ISSUE_NUMBER: ${{ needs.claude-task.outputs.issue_number }}
+          EXPECTED_REV: ${{ needs.claude-task.outputs.rev }}
+          EXPECTED_SPEC: ${{ needs.claude-task.outputs.spec_sha }}
           # The branch recorded BEFORE Claude started. This is the authority.
-          EXPECTED_BRANCH: ${{ steps.preflight.outputs.expected_branch }}
+          EXPECTED_BRANCH: ${{ needs.claude-task.outputs.expected_branch }}
           # The action's own output, kept only as a diagnostic: it was empty
           # on run 45757513408, which is the defect in Issue #10.
-          ACTION_BRANCH: ${{ steps.claude.outputs.branch_name }}
+          ACTION_BRANCH: ${{ needs.claude-task.outputs.action_branch }}
           # The window recorded at the ORIGINAL claim, not this attempt's
           # clock - see Preflight.
-          WINDOW_START: ${{ steps.preflight.outputs.window_start }}
-          WINDOW_END: ${{ steps.preflight.outputs.window_end }}
+          WINDOW_START: ${{ needs.claude-task.outputs.window_start }}
+          WINDOW_END: ${{ needs.claude-task.outputs.window_end }}
           # The identities allowed to have opened this run's pull request,
           # space separated. EXACT logins only: every entry is matched whole,
           # and there is deliberately no pattern, prefix or wildcard support.
@@ -779,7 +1142,15 @@ jobs:
           # If the auth path changes again, the new identity has to be added
           # here on purpose - the refusal below names the author it actually
           # saw, so that is a one-line change.
-          TRUSTED_PR_AUTHORS: claude app/claude
+          #
+          # Issue #20: the pull request is now opened by the `publish` job
+          # as the workflow's own identity, so `github-actions` and
+          # `app/github-actions` are trusted as well. `claude` stays listed
+          # so a recovery re-verifies a pull request an earlier attempt
+          # opened under the old flow.
+          TRUSTED_PR_AUTHORS: claude app/claude github-actions app/github-actions
+          VALIDATION: ${{ needs.claude-task.outputs.validation }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
           SPEC_PATH: docs/use-cases-v2-revised.md
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -892,6 +1263,19 @@ jobs:
           #    `main`, exactly that branch. An Issue-number reference in a
           #    title or body is never accepted, because anyone can open a
           #    pull request mentioning a number on a public repository.
+          # 2b. The pre-PR gate. A pull request exists only if the workflow
+          #     re-ran `validate:prepr` on the pushed branch and it passed.
+          #     Anything else is blocked here, with the reason, and the
+          #     Issue never reaches ready-for-review (Issue #20, RD-01/03).
+          if [ "${VALIDATION:-}" != "passed" ]; then
+            fail_task "the pre-PR validation did not pass (result: ${VALIDATION:-unknown}), so no pull request was opened." \
+              "The workflow re-runs \`npm run validate:prepr\` on the pushed branch before a pull request may exist. The log is in the \`validation-evidence\` artifact of this run. Repair attempts are capped at 3 per root defect."
+          fi
+          if [ "${PUBLISH_RESULT:-}" != "success" ]; then
+            fail_task "validation passed but the publishing step did not complete (result: ${PUBLISH_RESULT:-unknown}), so the pull request cannot be confirmed." \
+              "Check the publish job in this run's log."
+          fi
+
           if [ -z "${EXPECTED_BRANCH:-}" ]; then
             fail_task "this run never recorded the branch it would use, so its pull request cannot be identified." \
               "Preflight records it before Claude starts; check the run log for why it is missing."
@@ -1020,93 +1404,4 @@ jobs:
             "Built at the approved revision (\`${EXPECTED_REV:0:12}\` issue, \`${EXPECTED_SPEC:0:12}\` spec)." \
             "" \
             "- Run: ${RUN_URL}")"
-          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$body" || true
-
-      # A cancelled workflow runs neither success() nor failure() steps, so
-      # without this the Issue would keep `building` and no later run could
-      # start on it.
-      #
-      # Gated on Preflight rather than on `claimed`: the claim writes its
-      # marker, then the label, then `claimed`, so a cancellation landing
-      # between the label and that write leaves `building` set with
-      # `claimed` unset. Gating on `claimed` made both recovery paths skip
-      # exactly then, which is the one case they exist for. The trusted
-      # marker check below is what decides whether this run may touch
-      # anything, and it is strictly stronger than a step output.
-      - name: Release the Issue if this run was cancelled
-        if: cancelled() && steps.preflight.outputs.skip != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ steps.preflight.outputs.issue_number }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -uo pipefail
-          # A Preflight failure before the Issue number was written reaches
-          # this step, because the gate is Preflight's `skip`, not `claimed`.
-          # Without this, the handler would call the API with an empty number
-          # and log a "cannot prove it owns" error for a run that never
-          # claimed anything.
-          if [ -z "${ISSUE_NUMBER:-}" ]; then
-            echo "::notice::No Issue number was resolved, so this run never claimed anything. Nothing to release."
-            exit 0
-          fi
-          owner_run="$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --paginate \
-            --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
-            | grep -oE 'claude-task run=[0-9]+' | tail -1 | grep -oE '[0-9]+$' || true)"
-          if [ "${owner_run:-}" != "${GITHUB_RUN_ID}" ]; then
-            echo "::error::This run (${GITHUB_RUN_ID}) cannot prove it owns Issue #${ISSUE_NUMBER} (trusted marker says \"${owner_run:-none}\"). Leaving every label as it is; this needs reconciliation by hand."
-            exit 0
-          fi
-          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label building || true
-          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label ready-for-review || true
-          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label blocked || true
-          body="$(printf '%s\n' \
-            "This task is **blocked**: the Claude run was cancelled before it finished." \
-            "" \
-            "- Run: ${RUN_URL}" \
-            "" \
-            "The \`building\` label has been cleared, so re-applying \`approved-task\` starts a fresh run.")"
-          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$body" || true
-
-      # Any other failure. A failure BEFORE the claim -- missing credentials,
-      # an unreadable spec, an Issue edited after approval -- reaches this
-      # step, and the trusted marker check then finds no marker naming this
-      # run, so it returns without touching a label and the run log is the
-      # report. That is what keeps a refusal from ever moving a label, and
-      # it holds without depending on `claimed`.
-      - name: Release the Issue if this run failed
-        if: failure() && steps.preflight.outputs.skip != 'true' && steps.finalize.outputs.handled != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ steps.preflight.outputs.issue_number }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -uo pipefail
-          # A Preflight failure before the Issue number was written reaches
-          # this step, because the gate is Preflight's `skip`, not `claimed`.
-          # Without this, the handler would call the API with an empty number
-          # and log a "cannot prove it owns" error for a run that never
-          # claimed anything.
-          if [ -z "${ISSUE_NUMBER:-}" ]; then
-            echo "::notice::No Issue number was resolved, so this run never claimed anything. Nothing to release."
-            exit 0
-          fi
-          owner_run="$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --paginate \
-            --jq '.[] | select(.user.login == "github-actions[bot]") | .body' \
-            | grep -oE 'claude-task run=[0-9]+' | tail -1 | grep -oE '[0-9]+$' || true)"
-          if [ "${owner_run:-}" != "${GITHUB_RUN_ID}" ]; then
-            echo "::error::This run (${GITHUB_RUN_ID}) cannot prove it owns Issue #${ISSUE_NUMBER} (trusted marker says \"${owner_run:-none}\"). Leaving every label as it is; this needs reconciliation by hand."
-            exit 0
-          fi
-          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label building || true
-          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label ready-for-review || true
-          gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label blocked || true
-          body="$(printf '%s\n' \
-            "This task is **blocked**: the Claude task run did not finish." \
-            "" \
-            "- Run: ${RUN_URL}" \
-            "" \
-            "Nothing was merged and nothing was deployed. The \`building\` label has been cleared, so re-applying \`approved-task\` once the cause is fixed starts a fresh run.")"
           gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$body" || true
