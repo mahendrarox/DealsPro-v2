@@ -10,12 +10,13 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test:unit": "node --import tsx --test tests/unit/*.test.ts",
+    "test:unit": "node -e \"require('node:fs').mkdirSync('test-reports',{recursive:true})\" && node --import tsx --test --test-reporter=tap --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-reports/unit-junit.xml tests/unit/*.test.ts",
     "test:e2e": "playwright test -c tests/e2e/playwright.config.ts",
     "test:e2e:install": "playwright install --with-deps chromium",
     "rtm": "node scripts/rtm.mjs",
     "rtm:check": "node scripts/rtm.mjs --check",
-    "test": "npm run typecheck && npm run test:unit && npm run rtm:check"
+    "test": "npm run typecheck && npm run test:unit && npm run rtm:check",
+    "validate:prepr": "npm run test && npm run build && npm run test:e2e"
   },
   "dependencies": {
     "next": "16.4.6",

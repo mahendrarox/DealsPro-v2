@@ -35,10 +35,19 @@ const BRANCH_A2 = `claude/issue-${ISSUE}-run-${RUN_ID}-2`;
 // wrong-time cases are deterministic rather than clock-dependent.
 const WSTART = 1764000000;
 const WEND = WSTART + 1800 + 240;
-const TRUSTED = "claude";
-// The allowlist as SHIPPED, parsed from the workflow rather than restated
-// here: a hardcoded copy would keep passing after the real list regressed.
-let TRUSTED_LIST = TRUSTED;
+// The publisher's identity: `gh pr create` in the publish job runs on the
+// job token, so the pull request is authored by github-actions. A FRESH run
+// trusts only this (Issue #20 review, defect 1).
+const PUBLISHER = "github-actions";
+// Claude's own identity. Accepted only while recovering a run from before the
+// publisher existed.
+const CLAUDE_ID = "app/claude";
+// The allowlists as SHIPPED, parsed from the workflow rather than restated
+// here: a hardcoded copy would keep passing after the real lists regressed.
+let TRUSTED_FRESH = PUBLISHER;
+let TRUSTED_RECOVERY = PUBLISHER;
+// The commit the gate validated. The pull request's head must equal it.
+const VALIDATED = "d".repeat(40);
 const iso = (epoch: number): string => new Date(epoch * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** The claim marker exactly as the Claim step writes it. */
@@ -241,7 +250,14 @@ function finalize(env: Record<string, string> = {}, fx: Fixtures = {}): Result {
       ACTION_BRANCH: "",
       WINDOW_START: String(WSTART),
       WINDOW_END: String(WEND),
-      TRUSTED_PR_AUTHORS: TRUSTED_LIST,
+      TRUSTED_PR_AUTHORS_FRESH: TRUSTED_FRESH,
+      TRUSTED_PR_AUTHORS_RECOVERY: TRUSTED_RECOVERY,
+      // Default is a FRESH run; the recovery cases set this explicitly.
+      RECOVERY: "false",
+      VALIDATED_SHA: VALIDATED,
+      // Issue #20: finalize also needs the gate result and the publish result.
+      VALIDATION: "passed",
+      PUBLISH_RESULT: "success",
       ...env,
     },
     { comments: [marker(BRANCH_A1)], labels: ["approved-task", "building"], ...fx },
@@ -253,8 +269,9 @@ const pr = (head: string, over: Record<string, unknown> = {}) => ({
   headRefName: head,
   baseRefName: "main",
   isCrossRepository: false,
-  author: { login: `${TRUSTED}[bot]` },
+  author: { login: `${PUBLISHER}[bot]` },
   createdAt: iso(WSTART + 300),
+  headRefOid: VALIDATED,
   ...over,
 });
 
@@ -266,18 +283,24 @@ before(() => {
   assert.ok(existsSync(WORKFLOW), "workflow file is missing");
   workflowText = readFileSync(WORKFLOW, "utf8");
   steps = extractRunSteps(workflowText);
-  const m = /^\s+TRUSTED_PR_AUTHORS: (.+)$/m.exec(workflowText);
-  assert.ok(m, "TRUSTED_PR_AUTHORS was not found in the workflow");
-  TRUSTED_LIST = m[1].trim();
+  const mf = /^\s+TRUSTED_PR_AUTHORS_FRESH: (.+)$/m.exec(workflowText);
+  const mr = /^\s+TRUSTED_PR_AUTHORS_RECOVERY: (.+)$/m.exec(workflowText);
+  assert.ok(mf, "TRUSTED_PR_AUTHORS_FRESH was not found in the workflow");
+  assert.ok(mr, "TRUSTED_PR_AUTHORS_RECOVERY was not found in the workflow");
+  TRUSTED_FRESH = mf[1].trim();
+  TRUSTED_RECOVERY = mr[1].trim();
 });
 
 describe("claude-task.yml: the harness lifts the real scripts", () => {
-  it("extracts all five run steps", () => {
+  it("extracts every run step", () => {
     assert.deepEqual(
       [...steps.keys()].sort(),
       [
         "Claim the Issue",
+        "Look for the pushed branch",
+        "Open the pull request",
         "Preflight",
+        "Run the pre-PR gate",
         "Release the Issue if this run failed",
         "Release the Issue if this run was cancelled",
         "Verify the result, then release the Issue",
@@ -525,48 +548,86 @@ describe("Issue #10 case 7: a finalization retry neither rebuilds nor contradict
 
 describe("Issue #10: author and creation time as supporting safeguards", () => {
   it("accepts the trusted identity", () => {
-    const r = finalize({}, { prs: [pr(BRANCH_A1, { author: { login: "claude[bot]" } })] });
+    const r = finalize({}, { prs: [pr(BRANCH_A1, { author: { login: "github-actions[bot]" } })] });
     assert.equal(r.code, 0);
     assert.match(r.log, /--add-label ready-for-review/);
   });
 
   it("accepts the same identity spelled without the [bot] suffix", () => {
     // REST and GraphQL spell the same bot differently and `gh` can return
-    // either, so the comparison strips the suffix from both sides.
-    const r = finalize({}, { prs: [pr(BRANCH_A1, { author: { login: "claude" } })] });
-    assert.equal(r.code, 0);
+    // either, so the comparison strips the suffix from both sides. Shown on
+    // the publisher, because that is what a fresh run trusts.
+    for (const login of ["github-actions", "github-actions[bot]", "app/github-actions"]) {
+      const r = finalize({}, { prs: [pr(BRANCH_A1, { author: { login } })] });
+      assert.equal(r.code, 0, `${login} was rejected: ${r.out}`);
+    }
   });
 
-  // The first live trigger run (45768554407, Issue #12) opened PR #13 on
-  // exactly the recorded branch and was then refused, because
-  // `gh pr list --json author` is GraphQL and renders a GitHub App actor as
-  // `app/<slug>`. The Issue's own blocked comment recorded the value:
-  //   Author `app/claude` is not in this workflow's trusted list (`claude`).
-  // This is that author response, as observed.
-  it("accepts app/claude, the identity the first live run actually reported", () => {
-    const observed = { login: "app/claude", is_bot: true, name: "Claude" };
-    const r = finalize({}, { prs: [pr(BRANCH_A1, { author: observed })] });
+  it("accepts the publisher's own identity on a fresh run", () => {
+    const r = finalize({}, { prs: [pr(BRANCH_A1, { author: { login: "github-actions[bot]" } })] });
     assert.equal(r.code, 0, r.out);
     assert.match(r.log, /--add-label ready-for-review/);
-    assert.doesNotMatch(r.out, /not opened by a trusted identity/);
   });
 
-  it("app/claude is listed as an exact identity, not as a pattern", () => {
-    const entries = TRUSTED_LIST.split(/\s+/).filter((e) => e !== "");
-    assert.ok(entries.includes("app/claude"), `app/claude missing from: ${TRUSTED_LIST}`);
-    for (const e of entries) {
+  // Issue #20 review, defect 1. `gh pr list --json author` is GraphQL and
+  // renders a GitHub App actor as `app/<slug>`, which is how run 45768554407
+  // reported Claude. Claude's App token is NOT bound by the publish job's
+  // permissions, so on a fresh run a pull request it opened is one that could
+  // have been created before the gate ran - and is refused.
+  it("[#20 RD-06] rejects a Claude-authored PR on a FRESH run", () => {
+    for (const login of ["claude[bot]", "app/claude", "claude"]) {
+      const r = finalize({}, { prs: [pr(BRANCH_A1, { author: { login } })] });
+      assert.equal(r.code, 1, `${login} was accepted on a fresh run`);
+      assert.match(r.out, /not opened by a trusted identity/);
+      // The detail goes on the Issue comment, which the gh log captures.
+      assert.match(r.log, /fresh-run trusted list/);
+    }
+  });
+
+  it("[#20 RD-06] accepts a Claude-authored PR only while RECOVERING", () => {
+    const observed = { login: "app/claude", is_bot: true, name: "Claude" };
+    const r = finalize({ RECOVERY: "true" }, { prs: [pr(BRANCH_A1, { author: observed })] });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.log, /--add-label ready-for-review/);
+  });
+
+  it("the fresh list holds only the publisher; the recovery list adds Claude", () => {
+    const fresh = TRUSTED_FRESH.split(/\s+/).filter((e) => e !== "");
+    const recov = TRUSTED_RECOVERY.split(/\s+/).filter((e) => e !== "");
+    assert.deepEqual(fresh.slice().sort(), ["app/github-actions", "github-actions"]);
+    assert.ok(recov.includes(CLAUDE_ID), `${CLAUDE_ID} missing from the recovery list`);
+    for (const e of [...fresh, ...recov]) {
       assert.doesNotMatch(e, /[*?\[\]]/, `${e} looks like a pattern, not an exact login`);
     }
+    // Nothing Claude-shaped may be trusted on a fresh run.
+    for (const e of fresh) assert.doesNotMatch(e, /claude/i, `${e} is trusted on a fresh run`);
   });
 
   it("does NOT trust other GitHub Apps - no blanket app/ grant", () => {
-    // The fix adds one exact identity. Stripping an `app/` prefix, or
-    // listing `app/*`, would trust every App installed on the repository.
+    // One exact identity per entry. Stripping an `app/` prefix, or listing
+    // `app/*`, would trust every App installed on the repository.
     for (const login of ["app/dependabot", "app/some-other-app", "app/", "app/claude-impostor"]) {
-      const r = finalize({}, { prs: [pr(BRANCH_A1, { author: { login } })] });
-      assert.equal(r.code, 1, `${login} was accepted`);
-      assert.match(r.out, /not opened by a trusted identity/);
+      for (const RECOVERY of ["false", "true"]) {
+        const r = finalize({ RECOVERY }, { prs: [pr(BRANCH_A1, { author: { login } })] });
+        assert.equal(r.code, 1, `${login} was accepted (recovery=${RECOVERY})`);
+        assert.match(r.out, /not opened by a trusted identity/);
+      }
     }
+  });
+
+  // Issue #20 review, defect 2.
+  it("[#20 RD-01] rejects a PR whose head is not the validated commit", () => {
+    const moved = "e".repeat(40);
+    const r = finalize({}, { prs: [pr(BRANCH_A1, { headRefOid: moved })] });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /not the commit that passed the gate/);
+    assert.match(r.log, /EDIT .*--add-label blocked/);
+  });
+
+  it("[#20 RD-01] rejects when no validated commit was recorded", () => {
+    const r = finalize({ VALIDATED_SHA: "" }, { prs: [pr(BRANCH_A1)] });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /recorded no validated commit/);
   });
 
   it("matches the author exactly - no glob, prefix or substring matching", () => {
@@ -574,8 +635,10 @@ describe("Issue #10: author and creation time as supporting safeguards", () => {
     // comparison ever became a `case` glob or a substring test, one of these
     // would start being accepted.
     for (const login of ["app/*", "*", "claude-impostor", "notclaude", "claudex", "cla"]) {
-      const r = finalize({}, { prs: [pr(BRANCH_A1, { author: { login } })] });
-      assert.equal(r.code, 1, `${login} was accepted`);
+      for (const RECOVERY of ["false", "true"]) {
+        const r = finalize({ RECOVERY }, { prs: [pr(BRANCH_A1, { author: { login } })] });
+        assert.equal(r.code, 1, `${login} was accepted (recovery=${RECOVERY})`);
+      }
     }
     // And the comparison itself is string equality, not a pattern match.
     assert.match(
@@ -708,7 +771,12 @@ describe("Issue #10: a superseded run must not touch the Issue", () => {
         ACTION_BRANCH: "",
         WINDOW_START: String(WSTART),
         WINDOW_END: String(WEND),
-        TRUSTED_PR_AUTHORS: TRUSTED_LIST,
+        TRUSTED_PR_AUTHORS_FRESH: TRUSTED_FRESH,
+        TRUSTED_PR_AUTHORS_RECOVERY: TRUSTED_RECOVERY,
+        RECOVERY: "false",
+        VALIDATED_SHA: VALIDATED,
+        VALIDATION: "passed",
+        PUBLISH_RESULT: "success",
         GITHUB_RUN_ID: OLD,
       },
       { prs: [pr(BRANCH_OLD)] },
@@ -808,7 +876,12 @@ describe("Issue #10: the ordinary chain still reaches ready-for-review", () => {
         ACTION_BRANCH: "",
         WINDOW_START: pre.outputs.window_start,
         WINDOW_END: pre.outputs.window_end,
-        TRUSTED_PR_AUTHORS: TRUSTED_LIST,
+        TRUSTED_PR_AUTHORS_FRESH: TRUSTED_FRESH,
+        TRUSTED_PR_AUTHORS_RECOVERY: TRUSTED_RECOVERY,
+        RECOVERY: "false",
+        VALIDATED_SHA: VALIDATED,
+        VALIDATION: "passed",
+        PUBLISH_RESULT: "success",
         GITHUB_RUN_ID: RUN,
       },
       { prs: [pr(branch, { createdAt: created })] },
@@ -860,7 +933,12 @@ describe("Issue #10: the ordinary chain still reaches ready-for-review", () => {
         ACTION_BRANCH: "",
         WINDOW_START: pre.outputs.window_start,
         WINDOW_END: pre.outputs.window_end,
-        TRUSTED_PR_AUTHORS: TRUSTED_LIST,
+        TRUSTED_PR_AUTHORS_FRESH: TRUSTED_FRESH,
+        TRUSTED_PR_AUTHORS_RECOVERY: TRUSTED_RECOVERY,
+        RECOVERY: "false",
+        VALIDATED_SHA: VALIDATED,
+        VALIDATION: "passed",
+        PUBLISH_RESULT: "success",
         GITHUB_RUN_ID: RUN,
       },
       { prs: [] },
