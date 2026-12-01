@@ -2,15 +2,32 @@
 /**
  * Issue-level traceability: acceptance criterion (RD-NN) -> test -> result.
  *
- *   node scripts/rd-evidence.mjs --issue 20 --body issue-body.md --log validation.log
+ *   node scripts/rd-evidence.mjs --issue 20 --body issue-body.md \
+ *     --junit test-results/unit-junit.xml \
+ *     [--pw-json playwright-results/results.json] [--counts-out counts.env]
  *
  * Reads the Issue's acceptance criteria (lines like `- RD-01: ...`) and the
- * output of `npm run validate:prepr`. A test belongs to a criterion when its
- * title carries the tag `[#<issue> RD-NN]`. Prints a Markdown table, and
- * exits 1 if any criterion has no passing test or has a failing one.
+ * STRUCTURED TEST REPORTS the runners write. A test belongs to a criterion
+ * when its title carries the tag `[#<issue> RD-NN]`. Prints a Markdown table,
+ * and exits 1 if any criterion has no passing test or has a failing one.
+ *
+ * WHY REPORTS AND NOT THE LOG. An earlier version scanned the validation log
+ * for lines beginning `✔` or `ok N -` that contained the tag. Branch code
+ * could simply print
+ *
+ *     ✔ [#20 RD-06] claimed test
+ *
+ * without defining or executing any such test, and the criterion read PASS.
+ * A JUnit or Playwright report is written by the runner from the cases it
+ * actually collected and ran, so a line of ordinary stdout cannot forge a
+ * test case. Nothing here reads the log.
+ *
+ * A SKIPPED test never counts as passing: `test.fixme` is how this repository
+ * records work that is not done, and it must not satisfy a criterion.
+ *
  * Extends the spec-level UC traceability (`rtm.mjs`); does not replace it.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 
 const arg = (n) => {
   const i = process.argv.indexOf(`--${n}`);
@@ -18,15 +35,87 @@ const arg = (n) => {
 };
 const issue = arg("issue");
 const bodyFile = arg("body");
-const logFile = arg("log");
-if (!issue || !bodyFile || !logFile) {
-  console.error("usage: rd-evidence.mjs --issue N --body FILE --log FILE");
+const junitFile = arg("junit");
+const pwFile = arg("pw-json");
+const countsOut = arg("counts-out");
+
+if (!issue || !bodyFile || !junitFile) {
+  console.error(
+    "usage: rd-evidence.mjs --issue N --body FILE --junit FILE [--pw-json FILE] [--counts-out FILE]",
+  );
   process.exit(2);
 }
 
-const body = readFileSync(bodyFile, "utf8");
-const log = readFileSync(logFile, "utf8");
+/* ------------------------------------------------------------------ *
+ * Report parsing
+ * ------------------------------------------------------------------ */
 
+const unescapeXml = (s) =>
+  s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&amp;/g, "&");
+
+/** Test cases from a JUnit XML report: [{ name, status: pass|fail|skip }]. */
+function parseJUnit(xml) {
+  const cases = [];
+  // Self-closing <testcase .../>, or <testcase ...>children</testcase>.
+  const re = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+  let m;
+  while ((m = re.exec(xml)) !== null) {
+    const attrs = m[1];
+    const inner = m[2] ?? "";
+    const nm = /\bname="([^"]*)"/.exec(attrs);
+    if (!nm) continue;
+    let status = "pass";
+    if (/<(?:failure|error)\b/.test(inner)) status = "fail";
+    else if (/<skipped\b/.test(inner)) status = "skip";
+    cases.push({ name: unescapeXml(nm[1]), status });
+  }
+  return cases;
+}
+
+/** Test cases from Playwright's JSON report. */
+function parsePlaywright(json) {
+  const cases = [];
+  const walk = (suites) => {
+    for (const s of suites ?? []) {
+      for (const spec of s.specs ?? []) {
+        const statuses = (spec.tests ?? []).map((t) => t.status);
+        let status = "skip";
+        if (statuses.includes("unexpected")) status = "fail";
+        else if (statuses.some((x) => x === "expected" || x === "flaky")) status = "pass";
+        cases.push({ name: String(spec.title ?? ""), status });
+      }
+      walk(s.suites);
+    }
+  };
+  walk(json?.suites);
+  return cases;
+}
+
+function readReport(file, kind) {
+  if (!existsSync(file)) {
+    console.error(`${kind} report not found: ${file}`);
+    return null;
+  }
+  const raw = readFileSync(file, "utf8");
+  try {
+    return kind === "junit" ? parseJUnit(raw) : parsePlaywright(JSON.parse(raw));
+  } catch (e) {
+    console.error(`${kind} report could not be parsed (${file}): ${e.message}`);
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Criteria
+ * ------------------------------------------------------------------ */
+
+const body = readFileSync(bodyFile, "utf8");
 const criteria = [...body.matchAll(/^\s*[-*]\s*(RD-\d+)\s*:\s*(.+)$/gm)].map((m) => ({
   id: m[1],
   text: m[2].trim(),
@@ -36,30 +125,77 @@ if (criteria.length === 0) {
   process.exit(1);
 }
 
+const unit = readReport(junitFile, "junit");
+if (unit === null) {
+  console.error("Without the unit test report there is no evidence to check.");
+  process.exit(1);
+}
+// Playwright is optional: a run whose criteria are all proven by unit tests
+// still has complete evidence. A path that WAS given but cannot be read is an
+// error, not an absence.
+let e2e = [];
+if (pwFile) {
+  const parsed = readReport(pwFile, "playwright");
+  if (parsed === null) process.exit(1);
+  e2e = parsed;
+}
+
+const all = [...unit, ...e2e];
+
+/* ------------------------------------------------------------------ *
+ * The table
+ * ------------------------------------------------------------------ */
+
 const tag = (id) => `[#${issue} ${id}]`;
-const PASS = /^\s*(?:✔|ok \d+ -)\s*(.*)$/;
-const FAIL = /^\s*(?:✖|not ok \d+ -)\s*(.*)$/;
-// The unit-test reporter repeats failures in a summary; count each title once.
-const clean = (t) => t.replace(/\s*\(\d+(?:\.\d+)?ms\)\s*$/, "").trim();
+const strip = (t) => t.replace(/\s*\(\d+(?:\.\d+)?ms\)\s*$/, "").trim();
 
 let bad = false;
 const rows = ["| Criterion | What it requires | Test evidence | Result |", "|---|---|---|---|"];
 for (const c of criteria) {
   const pass = new Set();
   const fail = new Set();
-  for (const line of log.split("\n")) {
-    if (!line.includes(tag(c.id))) continue;
-    const f = FAIL.exec(line);
-    const p = PASS.exec(line);
-    if (f) fail.add(clean(f[1]));
-    else if (p) pass.add(clean(p[1]));
+  const skip = new Set();
+  for (const tc of all) {
+    if (!tc.name.includes(tag(c.id))) continue;
+    const name = strip(tc.name);
+    if (tc.status === "fail") fail.add(name);
+    else if (tc.status === "skip") skip.add(name);
+    else pass.add(name);
   }
   const ok = pass.size > 0 && fail.size === 0;
   if (!ok) bad = true;
-  const names = [...pass, ...fail].map((t) => `\`${t.replace(/\|/g, "\\|")}\``).join("<br>");
+  const label = (set, suffix) => [...set].map((t) => `\`${t.replace(/\|/g, "\\|")}\`${suffix}`);
+  const names = [
+    ...label(pass, ""),
+    ...label(fail, " **(failing)**"),
+    ...label(skip, " _(skipped)_"),
+  ].join("<br>");
+  const result = fail.size ? "FAIL" : pass.size ? "PASS" : skip.size ? "SKIPPED ONLY" : "NO TEST";
   rows.push(
-    `| ${c.id} | ${c.text.replace(/\|/g, "\\|")} | ${names || "_no test found_"} | ${ok ? "PASS" : fail.size ? "FAIL" : "NO TEST"} |`,
+    `| ${c.id} | ${c.text.replace(/\|/g, "\\|")} | ${names || "_no test found_"} | ${result} |`,
   );
 }
 console.log(rows.join("\n"));
+
+/* ------------------------------------------------------------------ *
+ * Counts for the pull request's summary, taken from the same reports so
+ * that nothing in the pull request body comes from forgeable stdout.
+ * ------------------------------------------------------------------ */
+
+if (countsOut) {
+  const tally = (cases, status) => cases.filter((t) => t.status === status).length;
+  writeFileSync(
+    countsOut,
+    [
+      `UNIT_PASS=${tally(unit, "pass")}`,
+      `UNIT_FAIL=${tally(unit, "fail")}`,
+      `UNIT_SKIP=${tally(unit, "skip")}`,
+      `E2E_PASS=${tally(e2e, "pass")}`,
+      `E2E_FAIL=${tally(e2e, "fail")}`,
+      `E2E_SKIP=${tally(e2e, "skip")}`,
+      "",
+    ].join("\n"),
+  );
+}
+
 process.exit(bad ? 1 : 0);

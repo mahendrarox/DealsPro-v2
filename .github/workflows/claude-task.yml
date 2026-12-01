@@ -147,6 +147,11 @@ jobs:
       claimed: ${{ steps.claim.outputs.claimed }}
       action_branch: ${{ steps.claude.outputs.branch_name }}
       validation: ${{ steps.gate.outputs.validation }}
+      # Trusted: written by Preflight, before Claude runs. The publisher and
+      # finalize both relax rules during recovery and must not take a
+      # branch-supplied value for it.
+      recovery: ${{ steps.preflight.outputs.recovery }}
+      validated_sha: ${{ steps.gate.outputs.validated_sha }}
 
     # The owner check is the outer gate. `github.repository_owner` is
     # mahendrarox here; comparing against it rather than hard-coding the name
@@ -814,6 +819,22 @@ jobs:
             echo "validation=no-branch" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # THE VALIDATED COMMIT, captured before anything is validated.
+          #
+          # The checkout above was made from the branch NAME, which is
+          # mutable. Without pinning, a commit pushed after validation but
+          # before publishing would reach the pull request having never
+          # passed the gate. Everything downstream is tied to this SHA: the
+          # publisher re-checks the remote tip against it, reads the branch
+          # BY it, and finalize requires the pull request's head to equal it.
+          validated_sha="$(git rev-parse HEAD 2>/dev/null || true)"
+          if ! printf '%s' "$validated_sha" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "Could not read the commit under validation (got \"${validated_sha}\"). Refusing to validate an unidentified tree." | tee -a "$LOG"
+            echo "validation=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Validating commit ${validated_sha}." | tee -a "$LOG"
+
           # The gate is the one command named in the Issue. A branch that
           # edited it (to make it pass) is refused, not run.
           want='npm run test && npm run build && npm run test:e2e'
@@ -834,6 +855,27 @@ jobs:
             exit 0
           fi
           if npm run validate:prepr >> "$LOG" 2>&1; then
+            # The STRUCTURED REPORTS are the evidence the pull request is
+            # built from; the log is only a human record. Both travel in one
+            # artifact to the publish job.
+            # test-reports/, NOT test-results/: Playwright owns test-results
+            # and CLEARS it when it starts. `validate:prepr` runs the unit
+            # tests first and the E2E suite after, so a report left in
+            # test-results/ is deleted before this line ever reads it - the
+            # gate would then refuse every run for want of evidence it had
+            # itself produced. Same lesson as the JSON-vs-HTML reporter
+            # folders in tests/e2e/playwright.config.ts.
+            if [ ! -f test-reports/unit-junit.xml ]; then
+              echo "The unit test report was not produced, so no RD evidence can be built." | tee -a "$LOG"
+              echo "validation=failed" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cp -f test-reports/unit-junit.xml "${RUNNER_TEMP}/evidence/unit-junit.xml"
+            if [ -f playwright-results/results.json ]; then
+              cp -f playwright-results/results.json "${RUNNER_TEMP}/evidence/pw-results.json"
+            fi
+            # The SHA is emitted ONLY here, on the path where the gate passed.
+            echo "validated_sha=${validated_sha}" >> "$GITHUB_OUTPUT"
             echo "validation=passed" >> "$GITHUB_OUTPUT"
           else
             tail -n 60 "$LOG"
@@ -846,7 +888,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: validation-evidence
-          path: ${{ runner.temp }}/evidence/validation.log
+          path: ${{ runner.temp }}/evidence
           if-no-files-found: ignore
           retention-days: 14
 
@@ -977,9 +1019,11 @@ jobs:
         with:
           persist-credentials: false
       # The pushed branch, as DATA only: it is read, never executed.
+      # Checked out BY THE VALIDATED SHA, so the tree read here is the tree
+      # the gate passed - not whatever the branch name points at now.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.claude-task.outputs.expected_branch }}
+          ref: ${{ needs.claude-task.outputs.validated_sha }}
           path: branch
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -993,7 +1037,13 @@ jobs:
           ISSUE_NUMBER: ${{ needs.claude-task.outputs.issue_number }}
           EXPECTED_BRANCH: ${{ needs.claude-task.outputs.expected_branch }}
           VALIDATION: ${{ needs.claude-task.outputs.validation }}
+          # The commit the gate actually validated, and whether this run is a
+          # recovery. Both come from workflow code that ran before Claude.
+          VALIDATED_SHA: ${{ needs.claude-task.outputs.validated_sha }}
+          RECOVERY: ${{ needs.claude-task.outputs.recovery }}
           EVIDENCE_LOG: evidence/validation.log
+          UNIT_JUNIT: evidence/unit-junit.xml
+          PW_JSON: evidence/pw-results.json
           BRANCH_DIR: branch
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -1008,37 +1058,94 @@ jobs:
             echo "::error::No recorded branch; refusing to open a pull request."
             exit 1
           fi
+          # The gate emits this only on the path where validation passed, so
+          # its absence means there is no validated commit to publish.
+          if ! printf '%s' "${VALIDATED_SHA:-}" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "::error::No validated commit was recorded (got \"${VALIDATED_SHA:-}\"); refusing to open a pull request."
+            exit 1
+          fi
 
-          # A recovery, or a rerun, finds the pull request already there.
+          # A PULL REQUEST THAT IS ALREADY THERE.
+          #
+          # On a RECOVERY this is expected: an earlier attempt of this same
+          # run opened it, and finalize re-verifies it.
+          #
+          # On a FRESH run it is not, and this used to `exit 0`. Claude runs
+          # with its own GitHub App token, which this job's
+          # `pull-requests: write` does not constrain, so Claude can open a
+          # pull request on the branch before the gate has run. Exiting 0
+          # then let unvalidated work become a pull request that the run went
+          # on to report as its own. Telling Claude in a prompt not to open
+          # one is not enforcement; this is.
           existing="$(gh pr list --repo "$REPO" --state open --head "$EXPECTED_BRANCH" --base main --json url --jq '.[0].url // ""')"
           if [ -n "$existing" ]; then
-            echo "::notice::A pull request already exists for ${EXPECTED_BRANCH}: ${existing}"
-            exit 0
+            if [ "${RECOVERY:-false}" = "true" ]; then
+              echo "::notice::Recovery: the pull request for ${EXPECTED_BRANCH} already exists: ${existing}"
+              exit 0
+            fi
+            echo "::error::A pull request is already open on ${EXPECTED_BRANCH} (${existing}), but this is a fresh run - so it is not one this workflow opened after validation. Refusing to adopt it. Close it, then re-apply approved-task."
+            exit 1
+          fi
+
+          # THE TIP MUST STILL BE THE COMMIT THAT PASSED.
+          #
+          # The gate validated a checkout taken from the branch NAME. A commit
+          # pushed between then and now would otherwise be published without
+          # having passed `validate:prepr`.
+          if ! remote_sha="$(gh api "repos/${REPO}/branches/${EXPECTED_BRANCH}" --jq .commit.sha)"; then
+            echo "::error::Could not read the current tip of ${EXPECTED_BRANCH}; refusing to open a pull request that cannot be pinned to the validated commit."
+            exit 1
+          fi
+          if [ "$remote_sha" != "$VALIDATED_SHA" ]; then
+            echo "::error::${EXPECTED_BRANCH} now points at ${remote_sha}, but ${VALIDATED_SHA} is the commit that passed the gate. Something was pushed after validation; refusing to open a pull request for untested work."
+            exit 1
           fi
 
           # The Issue body is read live ONLY to list its RD criteria; it is
           # data for the evidence table, never evaluated.
           gh issue view "$ISSUE_NUMBER" --repo "$REPO" --json body --jq .body > issue-body.md
 
-          if ! table="$(node scripts/rd-evidence.mjs --issue "$ISSUE_NUMBER" --body issue-body.md --log "$EVIDENCE_LOG")"; then
+          # EVIDENCE COMES FROM THE RUNNERS' OWN REPORTS, never from the log.
+          # A line of stdout can be printed by anything; a JUnit or Playwright
+          # report lists the cases the runner actually collected and ran.
+          rd_args=(--issue "$ISSUE_NUMBER" --body issue-body.md --junit "$UNIT_JUNIT" --counts-out counts.env)
+          if [ -f "$PW_JSON" ]; then
+            rd_args+=(--pw-json "$PW_JSON")
+          fi
+          if ! table="$(node scripts/rd-evidence.mjs "${rd_args[@]}")"; then
             echo "$table"
             echo "::error::Not every RD criterion has a passing test. No pull request is opened."
             exit 1
           fi
 
-          message="$(gh api "repos/${REPO}/commits/${EXPECTED_BRANCH}" --jq .commit.message)"
+          message="$(gh api "repos/${REPO}/commits/${VALIDATED_SHA}" --jq .commit.message)"
           title="$(printf '%s\n' "$message" | head -1)"
           receipt="$(printf '%s\n' "$message" | tail -n +2 | sed '/./,$!d')"
           [ -n "$receipt" ] || receipt="(The final commit message carried no plain-words receipt.)"
 
-          passed="$(grep -cE '^\s*(✔|ok [0-9]+ -)' "$EVIDENCE_LOG" || true)"
-          e2e_line="$(grep -E '^\s+[0-9]+ (passed|skipped|failed)' "$EVIDENCE_LOG" | tr -s ' ' | paste -sd ';' | sed 's/^ //' || true)"
-          skipped="$(grep -oE '[0-9]+ skipped' "$EVIDENCE_LOG" | tail -1 || true)"
-          if grep -rqE 'test\.fixme\(' "${BRANCH_DIR}/tests/e2e" 2>/dev/null; then
-            fixme="still present (UC-568 budget assertion)"
-          else
-            fixme="no longer present"
-          fi
+          # Counts come from the same reports as the evidence table, so no
+          # number in this pull request body is scraped from stdout either.
+          num() { sed -n "s/^$1=//p" counts.env | head -1; }
+          unit_pass="$(num UNIT_PASS)"
+          unit_skip="$(num UNIT_SKIP)"
+          e2e_pass="$(num E2E_PASS)"
+          e2e_skip="$(num E2E_SKIP)"
+          e2e_fail="$(num E2E_FAIL)"
+
+          # THE UC-568 STATEMENT, scoped to the named UC-568 test.
+          #
+          # This used to grep all of tests/e2e for any `test.fixme(`, so an
+          # unrelated future fixme would have made the pull request claim the
+          # UC-568 budget assertion was still pending.
+          # A crash here would otherwise take down a run that passed its gate,
+          # so an unreadable answer degrades to "indeterminate" rather than
+          # failing the publish.
+          case "$(node scripts/uc568-fixme-state.mjs --file "${BRANCH_DIR}/tests/e2e/uc568-claim-interactive-budget.spec.ts" || echo crashed)" in
+            present) fixme="still present (UC-568 budget assertion)" ;;
+            absent) fixme="no longer present" ;;
+            test-missing) fixme="indeterminate - the named UC-568 budget test is not in this branch" ;;
+            *) fixme="indeterminate - the UC-568 spec file is not in this branch" ;;
+          esac
 
           {
             echo "## Plain-words receipt"
@@ -1047,9 +1154,9 @@ jobs:
             echo
             echo "## Validation evidence"
             echo
-            echo "The workflow ran \`npm run validate:prepr\` (typecheck, unit tests, RTM check, build, Playwright E2E) on this branch before opening this pull request. Result: **passed**. Passing test lines in the log: ${passed}."
+            echo "The workflow ran \`npm run validate:prepr\` (typecheck, unit tests, RTM check, build, Playwright E2E) on commit \`${VALIDATED_SHA}\` before opening this pull request. Result: **passed**. This pull request's head is that same commit."
             echo
-            echo "E2E summary: ${e2e_line:-not reported}"
+            echo "Counted from the runners' own reports, not from log text: unit ${unit_pass:-0} test cases passed / ${unit_skip:-0} skipped; E2E ${e2e_pass:-0} specs passed / ${e2e_fail:-0} failed / ${e2e_skip:-0} skipped (counted per spec, not per browser project)."
             echo
             echo "## Acceptance criteria (RD) and their tests"
             echo
@@ -1057,7 +1164,7 @@ jobs:
             echo
             echo "## Known gate holes"
             echo
-            echo "- Skipped E2E tests this run: ${skipped:-none reported}. **Not closed by this pull request** - explicitly accepted and tracked as a follow-up."
+            echo "- Skipped E2E specs this run: ${e2e_skip:-0}. **Not closed by this pull request** - explicitly accepted and tracked as a follow-up."
             echo "- UC-568 \`test.fixme\`: ${fixme}. **Not closed by this pull request** - tracked as a follow-up until the claim control ships."
             echo
             echo "- Issue: #${ISSUE_NUMBER}"
@@ -1148,7 +1255,19 @@ jobs:
           # `app/github-actions` are trusted as well. `claude` stays listed
           # so a recovery re-verifies a pull request an earlier attempt
           # opened under the old flow.
-          TRUSTED_PR_AUTHORS: claude app/claude github-actions app/github-actions
+          # A FRESH run trusts ONLY the publisher. The pull request has to be
+          # the one this workflow's publish job opened with the job token,
+          # after the gate passed. Claude runs on its own GitHub App token,
+          # which this job's permissions do not constrain, so trusting
+          # `claude` on a fresh run meant a pull request opened BEFORE
+          # validation could be accepted as the run's own work.
+          TRUSTED_PR_AUTHORS_FRESH: github-actions app/github-actions
+          # A RECOVERY also accepts one Claude opened: runs from before the
+          # publisher existed have exactly that, and re-verifying such a pull
+          # request is what a recovery is for.
+          TRUSTED_PR_AUTHORS_RECOVERY: github-actions app/github-actions claude app/claude
+          RECOVERY: ${{ needs.claude-task.outputs.recovery }}
+          VALIDATED_SHA: ${{ needs.claude-task.outputs.validated_sha }}
           VALIDATION: ${{ needs.claude-task.outputs.validation }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           SPEC_PATH: docs/use-cases-v2-revised.md
@@ -1291,7 +1410,7 @@ jobs:
           # move, and the same guard L3 put on the Issue read. Each of the
           # four outcomes below says what actually happened.
           if ! prs="$(gh pr list --repo "$REPO" --state open --head "$EXPECTED_BRANCH" --base main \
-               --json url,headRefName,baseRefName,isCrossRepository,author,createdAt)"; then
+               --json url,headRefName,baseRefName,isCrossRepository,author,createdAt,headRefOid)"; then
             fail_task "the open pull requests could not be read, so the result of this run cannot be confirmed." \
               "The GitHub API did not answer the lookup for head \`${EXPECTED_BRANCH}\`. Claude may well have opened a pull request - check the branch before re-running."
           fi
@@ -1344,15 +1463,29 @@ jobs:
           # timestamp alone prove nothing about which run produced a pull
           # request, which is why the exact-branch check above still decides
           # candidacy and these only refuse.
+          # Which identities count depends on whether this is a recovery.
+          # `recovery` is written by Preflight - workflow code that ran before
+          # Claude - so the branch cannot influence which list applies.
+          if [ "${RECOVERY:-false}" = "true" ]; then
+            trusted_authors="${TRUSTED_PR_AUTHORS_RECOVERY:-}"
+            which_list="recovery"
+          else
+            trusted_authors="${TRUSTED_PR_AUTHORS_FRESH:-}"
+            which_list="fresh-run"
+          fi
+          if [ -z "$trusted_authors" ]; then
+            fail_task "no trusted publisher identity is configured, so the pull request cannot be attributed to this run." \
+              "The ${which_list} trusted list is empty. Check TRUSTED_PR_AUTHORS_FRESH and TRUSTED_PR_AUTHORS_RECOVERY in the workflow."
+          fi
           author="$(printf '%s' "$matches" | jq -r '.[0].author.login // ""')"
           author_norm="${author%\[bot\]}"
           trusted=false
-          for want in $TRUSTED_PR_AUTHORS; do
+          for want in $trusted_authors; do
             [ "$author_norm" = "${want%\[bot\]}" ] && trusted=true
           done
           if [ "$trusted" != "true" ]; then
             fail_task "the pull request on this run's branch was not opened by a trusted identity, so it cannot be attributed to this run." \
-              "Author \`${author:-unknown}\` is not in this workflow's trusted list (\`${TRUSTED_PR_AUTHORS}\`). Pull request: ${found}. If the authentication path changed, add the new identity to TRUSTED_PR_AUTHORS in the workflow."
+              "Author \`${author:-unknown}\` is not in this run's ${which_list} trusted list (\`${trusted_authors}\`). Pull request: ${found}. On a fresh run only the publish job may open the pull request; one Claude opened before validation is refused on purpose."
           fi
 
           created="$(printf '%s' "$matches" | jq -r '.[0].createdAt // ""')"
@@ -1370,7 +1503,23 @@ jobs:
               "Created ${created} ($(date -u -d "@${created_epoch}" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "${created_epoch}")), outside the recorded window $(date -u -d "@${WINDOW_START}" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "${WINDOW_START}") to $(date -u -d "@${WINDOW_END}" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "${WINDOW_END}"). Pull request: ${found}."
           fi
 
-          echo "::notice::Found the pull request for this task: ${found} (author ${author}, created ${created}, inside this run's recorded window)"
+          # THE HEAD MUST BE THE COMMIT THAT PASSED THE GATE.
+          #
+          # The last link in the pin: the gate recorded the SHA it validated,
+          # the publisher refused to open a pull request unless the tip still
+          # matched it, and this confirms the pull request that exists really
+          # is on that commit.
+          head_oid="$(printf '%s' "$matches" | jq -r '.[0].headRefOid // ""')"
+          if ! printf '%s' "${VALIDATED_SHA:-}" | grep -qE '^[0-9a-f]{40}$'; then
+            fail_task "this run recorded no validated commit, so the pull request cannot be tied to the code that passed the gate." \
+              "The gate emits the validated SHA only when validation passes. Check the run log."
+          fi
+          if [ "$head_oid" != "$VALIDATED_SHA" ]; then
+            fail_task "the pull request's head is not the commit that passed the gate, so it carries code the gate never validated." \
+              "Pull request head \`${head_oid:-unknown}\`, validated commit \`${VALIDATED_SHA}\`. Something was pushed after validation. Pull request: ${found}."
+          fi
+
+          echo "::notice::Found the pull request for this task: ${found} (author ${author}, created ${created}, head ${head_oid} = the validated commit, inside this run's recorded window)"
 
           # Reported, not left to `set -e`. This was the only label operation
           # in the file that neither tolerated failure nor explained it, and
