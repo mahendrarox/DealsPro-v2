@@ -52,6 +52,20 @@ export function parseFacts(cell: string): Fact[] {
 
 const NO_FLAGS = /^(none found|none|no red flags|-|—)?$/i;
 
+/** Splits a table row on unescaped `|` only, then turns `\\|` back into `|`. */
+export function splitRow(line: string): string[] {
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 1; i < line.length; i++) { // index 0 is the leading pipe
+    const ch = line[i];
+    if (ch === "\\" && line[i + 1] === "|") { cur += "|"; i++; }
+    else if (ch === "|") { cells.push(cur.trim()); cur = ""; }
+    else cur += ch;
+  }
+  if (cur.trim()) cells.push(cur.trim()); // text after the last pipe (no closing pipe)
+  return cells;
+}
+
 export function parseShortlist(md: string): DiscoverData {
   const lines = md.split(/\r?\n/);
   const rule = lines.find((l) => /^Ranking\b/i.test(l)) ?? "";
@@ -59,7 +73,7 @@ export function parseShortlist(md: string): DiscoverData {
   const entries: DiscoverEntry[] = [];
   for (const line of lines) {
     if (!line.startsWith("|")) continue;
-    const cells = line.replace(/^\||\|\s*$/g, "").split("|").map((c) => c.trim());
+    const cells = splitRow(line);
     if (cells.length < 8 || !/^\d+$/.test(cells[0])) continue;
     const [num, name, cuisine, rating, reviews, takeout, flags, reason] = cells;
     const takeoutFacts = parseFacts(takeout);
