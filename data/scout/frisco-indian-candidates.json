@@ -1,0 +1,278 @@
+[
+  {
+    "cuisine": "Indian",
+    "name": "Panj Tara",
+    "pitch": "Punjabi kitchen in Frisco Square with a $19.99 weekday lunch buffet; butter chicken and sarson ka saag with makki di roti are the regulars' picks.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/panj-tara-frisco-2",
+      "value": 4.3
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/panj-tara-frisco-2",
+      "value": 75
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/panj-tara-frisco-2"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Athidhi Aalayam",
+    "pitch": "Pure-veg South Indian spot (rava masala dosa, Thatte Idli) with temple-style ambience; highest Yelp rating in this set, opened June 2025.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/8b9UegDoq7bfeMtP3LlA4w",
+      "value": 4.5
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/8b9UegDoq7bfeMtP3LlA4w",
+      "value": 18
+    },
+    "takeout": {
+      "evidence": "DoorDash: you can browse ATHIDHI AALAYAM's menu and place an order for both Delivery and Pickup",
+      "fit": true,
+      "sourceUrl": "https://www.doordash.com/store/ATHIDHI-AALAYAM-Frisco-38414599/"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Roti Grill",
+    "pitch": "Fast-casual Indian in The Star District; chicken tikka masala and garlic naan with 301 Yelp reviews and strong family lunch/dinner volume.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/n128YZqWp68zmv3_NIOdgA",
+      "value": 4.2
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/n128YZqWp68zmv3_NIOdgA",
+      "value": 301
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/n128YZqWp68zmv3_NIOdgA"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Annapoorna Kitchen",
+    "pitch": "Long-running Frisco Indian spot with a lunch buffet and a wide biryani range; 374 reviews, one of the largest review bases in Frisco.",
+    "rating": {
+      "sourceUrl": "https://www.chamberofcommerce.com/business-directory/texas/frisco/miscellaneous/2023140745-annapoorna-kitchen",
+      "value": 4.1
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.chamberofcommerce.com/business-directory/texas/frisco/miscellaneous/2023140745-annapoorna-kitchen",
+      "value": 374
+    },
+    "takeout": {
+      "evidence": "DoorDash: you can browse Annapoorna Kitchen's menu and place an order for both Delivery and Pickup",
+      "fit": true,
+      "sourceUrl": "https://www.doordash.com/store/annapoorna-kitchen-frisco-24444228/"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "The Flavor Lounge",
+    "pitch": "Modern North Indian fine dining (butter chicken, dahi puri, chili momos) with corporate and hotel-chain clients as preferred food partner.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/Z_AT46M7HEHIysffXqzjlw",
+      "value": 3.9
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/Z_AT46M7HEHIysffXqzjlw",
+      "value": 22
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/Z_AT46M7HEHIysffXqzjlw"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Dwaraka Curry Point",
+    "pitch": "Home-style Hyderabadi curries with a daily-changing menu; fresh vegetables, leftovers are not carried over.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/TXgYoFvA71_HPruOFZnxZw",
+      "value": 3.4
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/TXgYoFvA71_HPruOFZnxZw",
+      "value": 39
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/TXgYoFvA71_HPruOFZnxZw"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Hyderabad House Biryani Place",
+    "pitch": "Biryani specialist on Preston Rd (goat and chicken dum biryani, Vijayawada chicken biryani); small review base, worth a discovery call.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/eLSnVgHrQ55ek-tvCyr4-A",
+      "value": 3.3
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/eLSnVgHrQ55ek-tvCyr4-A",
+      "value": 11
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/eLSnVgHrQ55ek-tvCyr4-A"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Chennai Cafe",
+    "pitch": "Largest review base in Frisco (507); South Indian buffet with dosa and appam made to order, Halal Zabiha meat.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/PPKfdbAZLW3UbfbjrJtLlQ",
+      "value": 3.2
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/PPKfdbAZLW3UbfbjrJtLlQ",
+      "value": 507
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/PPKfdbAZLW3UbfbjrJtLlQ"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "A2B Vegetarian Restaurant",
+    "pitch": "Pure-veg South Indian (Adyar Ananda Bhavan lineage) with dosa, thali and an Indian sweets shop; breakfast from 8:30 AM.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/tpu4dmnf0n7AIrharg8Dmg",
+      "value": 3.1
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/tpu4dmnf0n7AIrharg8Dmg",
+      "value": 216
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/tpu4dmnf0n7AIrharg8Dmg"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Bawarchi Biryanis",
+    "pitch": "Hyderabadi dum biryani with late-night hours (open till 1 AM Thu-Sat); the late-night Drop angle.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/1WNfj10ksCuhbutit43ZKA",
+      "value": 3.0
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/1WNfj10ksCuhbutit43ZKA",
+      "value": 39
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/1WNfj10ksCuhbutit43ZKA"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Mynaa kitchen",
+    "pitch": "Small South Indian veg kitchen with to-go and catering focus and weekend specials; tiny review base, a discovery call.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/mQDxbolp1dMvW0C_gNNY4Q",
+      "value": 3.0
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/mQDxbolp1dMvW0C_gNNY4Q",
+      "value": 4
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/mQDxbolp1dMvW0C_gNNY4Q"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "House of Biryanis and Kebabs",
+    "pitch": "New halal dum biryani and kebab spot (opened May 2026); a single 1-star Yelp review so far, so outreach is a discovery call, not a proven seller.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/pJkMo1_81Bn0cKnTIAS6LQ",
+      "value": 1.0
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/pJkMo1_81Bn0cKnTIAS6LQ",
+      "value": 1
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/pJkMo1_81Bn0cKnTIAS6LQ"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "Red Hot Chilli Pepper, Frisco",
+    "pitch": "Indo-Chinese (Kolkata-style) with a late-night menu and butter-chicken regulars; check the hygiene record with them before any outreach.",
+    "rating": {
+      "sourceUrl": "https://www.yelp.com/biz/1grej05ylLHHBGlDyGchaw",
+      "value": 3.5
+    },
+    "redFlags": [
+      {
+        "evidence": "Yelp health-inspection record (Health Department Intelligence): routine inspection Aug 24, 2026 found 5 violations; Jan 20, 2026 found 14 violations; a Yelp review also reports hair in food and cockroaches in the bathroom.",
+        "kind": "food-safety",
+        "sourceUrl": "https://www.yelp.ca/inspections/red-hot-chilli-pepper-frisco"
+      }
+    ],
+    "reviewVolume": {
+      "sourceUrl": "https://www.yelp.com/biz/1grej05ylLHHBGlDyGchaw",
+      "value": 321
+    },
+    "takeout": {
+      "evidence": "Yelp lists Transactions: delivery, pickup and Take-out: Yes",
+      "fit": true,
+      "sourceUrl": "https://www.yelp.com/biz/1grej05ylLHHBGlDyGchaw"
+    }
+  },
+  {
+    "cuisine": "Indian",
+    "name": "1947 Indian Vegetarian Cuisine",
+    "permanentlyClosed": {
+      "sourceUrl": "https://wanderlog.com/place/details/8874152/1947-indian-vegetarian-cuisine",
+      "verified": true
+    },
+    "pitch": "Pure-veg North and South Indian buffet with a live dosa station. Included ONLY to verify the closed-exclusion rule; do not contact.",
+    "rating": {
+      "sourceUrl": "https://wanderlog.com/place/details/8874152/1947-indian-vegetarian-cuisine",
+      "value": 4.2
+    },
+    "redFlags": [],
+    "reviewVolume": {
+      "sourceUrl": "https://wanderlog.com/place/details/8874152/1947-indian-vegetarian-cuisine",
+      "value": 892
+    },
+    "takeout": {
+      "evidence": "Restaurant flyer lists to-go/delivery, catering, and curbside pickup",
+      "fit": true,
+      "sourceUrl": "https://www.instagram.com/p/DVW54vZDzQH/"
+    }
+  }
+]
