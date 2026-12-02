@@ -37,7 +37,7 @@ export function safeUrl(raw: string | undefined | null): string | null {
 /** Splits `text ([source](url)); more text ([source](url))` into facts. */
 export function parseFacts(cell: string): Fact[] {
   const facts: Fact[] = [];
-  const re = /(.*?)\s*\(\[source\]\(([^)]*)\)\)\s*;?\s*/gs;
+  const re = /(.*?)\s*\(\[source\]\(((?:[^()]|\([^()]*\))*)\)\)\s*;?\s*/gs;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(cell)) !== null) {
