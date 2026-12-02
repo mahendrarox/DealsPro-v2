@@ -34,16 +34,34 @@ export function safeUrl(raw: string | undefined | null): string | null {
   }
 }
 
-/** Splits `text ([source](url)); more text ([source](url))` into facts. */
+/** Splits `text ([source](url)); more text ([source](url))` into facts.
+ *  The URL may contain balanced parentheses at any depth. */
 export function parseFacts(cell: string): Fact[] {
   const facts: Fact[] = [];
-  const re = /(.*?)\s*\(\[source\]\(([^)]*)\)\)\s*;?\s*/gs;
+  const marker = "([source](";
   let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(cell)) !== null) {
-    last = re.lastIndex;
-    const text = m[1].trim();
-    if (text) facts.push({ text, url: safeUrl(m[2]) });
+  let from = 0;
+  for (;;) {
+    const at = cell.indexOf(marker, from);
+    if (at < 0) break;
+    const start = at + marker.length;
+    let depth = 0;
+    let end = -1;
+    for (let i = start; i < cell.length; i++) {
+      const ch = cell[i];
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        if (depth === 0) { end = i; break; }
+        depth--;
+      }
+    }
+    if (end < 0 || cell[end + 1] !== ")") { from = start; continue; } // unbalanced: not a citation
+    const text = cell.slice(last, at).trim();
+    if (text) facts.push({ text, url: safeUrl(cell.slice(start, end)) });
+    last = end + 2;
+    const tail = /^\s*;?\s*/.exec(cell.slice(last));
+    last += tail ? tail[0].length : 0;
+    from = last;
   }
   const rest = cell.slice(last).trim();
   if (rest) facts.push({ text: rest, url: null });
