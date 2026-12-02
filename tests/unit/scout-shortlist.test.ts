@@ -22,7 +22,7 @@ const mk = (name: string, o: { rating?: number; reviews?: number; takeout?: bool
     reviewVolume: { value: o.reviews ?? 10, sourceUrl: url },
     takeout: { fit: o.takeout ?? true, evidence: "Listing says take-out: yes", sourceUrl: url },
     redFlags: o.redFlags ?? [],
-    pitch: "A reason to talk.",
+    pitch: { claims: [{ text: "A reason to talk", sourceUrl: url }] },
     ...(o.permanentlyClosed ? { permanentlyClosed: o.permanentlyClosed } : {}),
   };
 };
@@ -88,7 +88,7 @@ describe("scout shortlist", () => {
   test("[#23 RD-08] every material fact needs a cited http(s) source, none invented", () => {
     assert.equal(evidenceProblem(mk("Fine")), null);
     assert.ok(evidenceProblem({ ...mk("A"), redFlags: [{ kind: "x", evidence: "y", sourceUrl: "not a url" }] }));
-    assert.ok(evidenceProblem({ ...mk("B"), pitch: " " }));
+    assert.ok(evidenceProblem({ ...mk("B"), pitch: { claims: [] } }));
     assert.ok(evidenceProblem({ ...mk("C"), rating: { value: NaN, sourceUrl: "https://example.com/c" } }));
   });
 
@@ -169,5 +169,56 @@ describe("scout command on the committed Frisco / Indian candidates", () => {
     const pkg = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
     assert.match(pkg.scripts["validate:prepr"], /test:e2e/);
     assert.ok(existsSync(out));
+  });
+});
+
+describe("pitch citations (Issue #25)", () => {
+  const out = resolve(ROOT, "data/scout/frisco-indian-shortlist.md");
+  const rows = () => {
+    execFileSync("node", ["--import", "tsx", "scripts/scout-shortlist.ts", "--area", "Frisco", "--cuisine", "Indian"], { cwd: ROOT });
+    return readFileSync(out, "utf8").split("\n").filter((l) => /^\| \d+ \|/.test(l))
+      .map((r) => r.split(/(?<!\\)\|/).slice(1, -1).map((s) => s.trim()));
+  };
+
+  test("[#25 RD-01] every pitch claim renders with a source URL beside it", () => {
+    for (const cells of rows()) {
+      for (const part of cells[7].split("; ")) assert.match(part, /\(\[source\]\(https?:\/\/[^)]+\)\)$/, `${cells[1]}: "${part}"`);
+    }
+  });
+
+  test("[#25 RD-01] pitch claims are stored with their own source and rendered next to the claim", () => {
+    const c = mk("Cited");
+    c.pitch = { claims: [{ text: "Has a patio", sourceUrl: "https://example.com/patio" }] };
+    const md = renderMarkdown(resolveArea("Frisco"), "Indian", buildShortlist([c], "Indian"));
+    assert.match(md, /Has a patio \(\[source\]\(https:\/\/example\.com\/patio\)\)/);
+  });
+
+  test("[#25 RD-02] the three named claims are removed from the pitch", () => {
+    const md = readFileSync(out, "utf8");
+    rows();
+    const text = readFileSync(out, "utf8");
+    assert.ok(md.length > 0);
+    assert.doesNotMatch(text, /\$19\.99/);
+    assert.doesNotMatch(text, /8:30 AM/);
+    assert.doesNotMatch(text, /1 AM/);
+  });
+
+  test("[#25 RD-03] validator rejects an uncited price, and a claim with no source", () => {
+    const priced = { ...mk("Priced"), pitch: "Weekday lunch buffet for $19.99" } as unknown as Candidate;
+    assert.ok(evidenceProblem(priced));
+    const r = buildShortlist([priced], "Indian");
+    assert.equal(r.entries.length, 0);
+    assert.equal(r.rejected.length, 1);
+    const noUrl = { ...mk("NoUrl"), pitch: { claims: [{ text: "Buffet for $19.99", sourceUrl: "" }] } };
+    assert.match(evidenceProblem(noUrl) ?? "", /cited source/);
+    const badUrl = { ...mk("BadUrl"), pitch: { claims: [{ text: "Open till 1 AM", sourceUrl: "not a url" }] } };
+    assert.ok(evidenceProblem(badUrl));
+  });
+
+  test("[#25 RD-04] shortlist order, ratings and exclusions are unchanged", () => {
+    const got = rows().map((c) => c[1]);
+    assert.deepEqual(got, ["Athidhi Aalayam", "Panj Tara", "Roti Grill", "Annapoorna Kitchen", "The Flavor Lounge",
+      "Dwaraka Curry Point", "Hyderabad House Biryani Place", "Chennai Cafe", "A2B Vegetarian Restaurant", "Bawarchi Biryanis"]);
+    assert.match(readFileSync(out, "utf8"), /1947 Indian Vegetarian Cuisine: verified permanently closed/);
   });
 });

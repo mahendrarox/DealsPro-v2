@@ -15,6 +15,9 @@ export const SHORTLIST_SIZE = 10;
 
 export interface Cited<T> { value: T; sourceUrl: string }
 export interface RedFlag { kind: string; evidence: string; sourceUrl: string }
+/** Every factual claim in a pitch carries its own source URL. */
+export interface PitchClaim { text: string; sourceUrl: string }
+export interface Pitch { claims: PitchClaim[] }
 export interface Candidate {
   name: string;
   cuisine: string;
@@ -22,7 +25,7 @@ export interface Candidate {
   reviewVolume: Cited<number>;
   takeout: { fit: boolean; evidence: string; sourceUrl: string };
   redFlags: RedFlag[];
-  pitch: string;
+  pitch: Pitch;
   permanentlyClosed?: { verified: boolean; sourceUrl: string };
 }
 
@@ -57,7 +60,14 @@ export function evidenceProblem(c: Partial<Candidate> | null | undefined): strin
     if (!f || !text(f.kind) || !text(f.evidence) || !isUrl(f.sourceUrl))
       return "red flag without evidence and a cited source";
   }
-  if (!text(c.pitch)) return "missing reason-to-talk-to-them line";
+  const p = c.pitch as unknown;
+  if (typeof p === "string")
+    return text(p) ? "pitch is uncited free text (use cited claims)" : "missing reason-to-talk-to-them line";
+  const claims = (p as Pitch | undefined)?.claims;
+  if (!Array.isArray(claims) || claims.length === 0) return "missing reason-to-talk-to-them line";
+  for (const k of claims) {
+    if (!k || !text(k.text) || !isUrl(k.sourceUrl)) return "pitch claim without a cited source";
+  }
   return null;
 }
 
@@ -114,6 +124,9 @@ export function resolveCuisine(cuisine: string): string {
   return hit;
 }
 
+const renderPitch = (p: Pitch) =>
+  p.claims.map((k) => `${k.text.replace(/[.\s]+$/, "")} ([source](${k.sourceUrl}))`).join("; ");
+
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
 
 export function renderMarkdown(
@@ -139,7 +152,7 @@ export function renderMarkdown(
       `| ${i + 1} | ${cell(c.name)} | ${cell(c.cuisine)} | ${c.rating.value.toFixed(1)} ([source](${c.rating.sourceUrl})) | ` +
         `${c.reviewVolume.value} ([source](${c.reviewVolume.sourceUrl})) | ` +
         `${c.takeout.fit ? "Yes" : "No"}: ${cell(c.takeout.evidence)} ([source](${c.takeout.sourceUrl})) | ` +
-        `${cell(flagText)} | ${cell(c.pitch)} |`,
+        `${cell(flagText)} | ${cell(renderPitch(c.pitch))} |`,
     );
   });
   L.push("");
