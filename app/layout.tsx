@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 
 export const metadata = {
-  title: "DealsPro",
-  description: "DealsPro Studio V2",
+  title: "HelloDrop Studio",
+  description: "HelloDrop Studio",
 };
 
 /** Mobile-first by default: the viewport meta is the one non-negotiable. */
