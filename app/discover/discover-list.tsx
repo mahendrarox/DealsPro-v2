@@ -236,6 +236,7 @@ export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[]
               <button
                 type="button"
                 data-testid="pick"
+                disabled={scanning}
                 onClick={() => setPicked(e.rank)}
                 style={{ minHeight: 44, minWidth: 44, padding: "0 16px", fontSize: 16, width: "100%" }}
               >
