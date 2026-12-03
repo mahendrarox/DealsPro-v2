@@ -74,7 +74,7 @@ test.describe("§50 / UC-568 — claim interactive within budget", () => {
     await throttleTo4G(page);
     const started = Date.now();
     await page.goto("/");
-    await page.getByTestId("skeleton-marker").waitFor({ state: "visible" });
+    await page.getByTestId("studio-nav").waitFor({ state: "visible" });
     const elapsed = Date.now() - started;
     testInfo.annotations.push({ type: "skeleton-elapsed-ms", description: String(elapsed) });
     expect(elapsed, "the rig must produce a real, positive measurement").toBeGreaterThan(0);

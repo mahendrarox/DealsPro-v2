@@ -11,7 +11,7 @@ const SCAN_MS = 600;
 interface SavedFind { name: string; filters: Filters }
 interface Job { id: number; status: "running" | "done" | "needs review" }
 
-const ctl = { minHeight: 44, minWidth: 44, fontSize: 15, padding: "0 12px" } as const;
+const ctl = { minHeight: 44, minWidth: 44, fontSize: 15, padding: "0 12px", fontFamily: "inherit" } as const;
 const field = { display: "grid", gap: 4, fontSize: 14 } as const;
 
 function Chip({ on, onClick, children, testId, disabled }: {
@@ -24,7 +24,7 @@ function Chip({ on, onClick, children, testId, disabled }: {
       aria-pressed={on}
       disabled={disabled}
       onClick={onClick}
-      style={{ ...ctl, border: "1px solid #888", borderRadius: 22, background: on ? "#222" : "#fff", color: on ? "#fff" : "#222" }}
+      style={{ ...ctl, border: "1px solid #888", borderRadius: 22, background: on ? "#000" : "#fff", color: on ? "#fff" : "#222", fontFamily: "inherit" }}
     >
       {children}
     </button>
@@ -169,7 +169,7 @@ export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[]
         <Chip testId="filter-takeout" on={filters.takeoutOnly} onClick={() => set("takeoutOnly", !filters.takeoutOnly)}>Takeout-ready only</Chip>
         <Chip testId="filter-exclude-scouted" on={filters.excludeScouted} onClick={() => set("excludeScouted", !filters.excludeScouted)}>Exclude already scouted</Chip>
         <button type="button" data-testid="find-merchants" onClick={() => run(filters)} disabled={scanning}
-          style={{ ...ctl, fontSize: 16, fontWeight: 600 }}>
+          style={{ ...ctl, fontSize: 16, fontWeight: 700, background: "#F93A25", color: "#fff", border: 0, borderRadius: 8, fontFamily: "inherit" }}>
           Find merchants
         </button>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -207,9 +207,9 @@ export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[]
           <li
             key={e.rank}
             data-testid="entry"
-            style={{ border: "1px solid #ccc", borderRadius: 8, padding: 12, minWidth: 0 }}
+            style={{ background: "#fff", border: "1px solid #ddd", borderRadius: 12, padding: 16, minWidth: 0 }}
           >
-            <h2 data-testid="entry-name" style={{ fontSize: 18, margin: "0 0 4px", overflowWrap: "anywhere" }}>
+            <h2 data-testid="entry-name" style={{ fontSize: 18, color: "#000", margin: "0 0 4px", overflowWrap: "anywhere" }}>
               {e.rank}. {e.name}
             </h2>
             <div style={{ fontSize: 14 }}>
@@ -229,7 +229,7 @@ export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[]
               Takeout fit: {e.takeoutFit}
             </div>
             {pickedEntry?.rank === e.rank ? (
-              <div data-testid="picked-badge" style={{ minHeight: 44, display: "flex", alignItems: "center" }}>
+              <div data-testid="picked-badge" style={{ minHeight: 44, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 8, background: "#000", color: "#fff", fontWeight: 700 }}>
                 Picked for a Hunter run
               </div>
             ) : (
@@ -238,7 +238,7 @@ export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[]
                 data-testid="pick"
                 disabled={scanning}
                 onClick={() => setPicked(e.rank)}
-                style={{ minHeight: 44, minWidth: 44, padding: "0 16px", fontSize: 16, width: "100%" }}
+                style={{ minHeight: 44, minWidth: 44, padding: "0 16px", fontSize: 16, fontWeight: 700, width: "100%", background: "#F93A25", color: "#fff", border: 0, borderRadius: 8, fontFamily: "inherit", cursor: "pointer" }}
               >
                 Pick {e.name}
               </button>
