@@ -1,11 +1,19 @@
 /** Issue #38 - Discover filters, on-demand run, saved finds. Tests carry [#38 RD-NN]. */
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { parseShortlist } from "../../lib/discover/shortlist-file";
+import { DiscoverList } from "../../app/discover/discover-list";
 
-const rows = readFileSync("data/scout/frisco-indian-shortlist.md", "utf8")
-  .split("\n")
-  .filter((l) => /^\| \d+ \|/.test(l))
-  .map((l) => l.split("|").map((s) => s.trim()));
+const tableRows = (path: string) =>
+  readFileSync(path, "utf8")
+    .split("\n")
+    .filter((l) => /^\| \d+ \|/.test(l))
+    .map((l) => l.split("|").map((s) => s.trim()));
+const rows = tableRows("data/scout/frisco-indian-shortlist.md");
+const prodRows = rows;
+const FIXTURE = "tests/fixtures/discover-red-flags.md"; // test-only; never read by the app
 const ratingOf = (r: string[]) => Number(r[4].split(" ")[0]);
 
 const urlsOf = (r: string[]) => [...r.join("|").matchAll(/\]\((https?:[^\s]+?)\)\)/g)].map((m) => m[1]);
@@ -20,7 +28,7 @@ const shownTexts = async (loc: Locator) =>
   (await loc.allTextContents()).map((t) => t.replace(/\s*(source|\(no source\))\s*$/, "").trim());
 
 /** Asserts every entry's cuisine, rating, reviews, takeout, red flags, reasons and source links. */
-async function expectFullContent(page: Page) {
+async function expectFullContent(page: Page, rows: string[][] = prodRows) {
   const items = page.getByTestId("entry");
   await expect(items).toHaveCount(rows.length);
   for (const [i, r] of rows.entries()) {
@@ -220,4 +228,50 @@ test("[#42 RD-04] a Pick made during a scan does not survive: the run ends at Ne
   await expect(page.getByTestId("entry-name").first()).toContainText(rows[0][2]);
   await expect(page.getByTestId("shortlist-status")).toHaveText("Needs review: waiting on your pick.");
   await expect(page.getByTestId("picked-badge")).toHaveCount(0);
+});
+
+test("[#44 RD-01] [#42 RD-02] red-flag content renders in full (text, count, order, source links) for a test-only fixture", async ({ page }) => {
+  const fx = tableRows(FIXTURE);
+  const flagCounts = fx.map((r) => (clean(r[7]) === "None found" ? 0 : factTexts(r[7]).length));
+  expect(flagCounts).toEqual([0, 3, 1]); // the fixture really has nonempty red flags
+  // Render the real list component with the fixture, parsed by the real parser; no production data involved.
+  const data = parseShortlist(readFileSync(FIXTURE, "utf8"));
+  await page.setContent(`<!doctype html><html><body>${renderToStaticMarkup(createElement(DiscoverList, { entries: data.entries }))}</body></html>`);
+  await expectFullContent(page, fx);
+  const flagged = page.getByTestId("entry").nth(1);
+  expect(await shownTexts(flagged.getByTestId("evidence"))).toEqual([
+    "Dine-in only",
+    "Health inspection score 71 in 2026",
+    "Owner dispute reported",
+    "Closed Mondays without notice",
+  ]);
+  await expect(flagged.locator("a")).toHaveCount(urlsOf(fx[1]).length);
+  expect(await flagged.locator("a").evaluateAll((as) => as.map((a) => (a as HTMLAnchorElement).href))).toContain(
+    "https://example.test/flagged/dispute-2026");
+  await expect(flagged.getByTestId("no-red-flags")).toHaveCount(0);
+  await expect(page.getByTestId("entry").nth(0).getByTestId("no-red-flags")).toHaveCount(1);
+});
+
+test("[#44 RD-02] production shortlist data is unchanged: all 10 entries read None found for red flags", async ({ page }) => {
+  expect(rows).toHaveLength(10);
+  for (const r of rows) expect(clean(r[7])).toBe("None found");
+  await expect(page.getByTestId("no-red-flags")).toHaveCount(10);
+  await expect(page.getByTestId("entry").filter({ hasText: "Fixture" })).toHaveCount(0);
+});
+
+test("[#44 RD-03] the #42, #40 and #38 criteria still hold: full texts, red flags, Pick during a scan, scan race", async ({ page }) => {
+  await expectFullContent(page);
+  await page.getByTestId("find-merchants").click();
+  await expect(page.getByTestId("run-status")).toContainText("Scanning");
+  await expect(page.getByTestId("pick").first()).toBeDisabled();
+  await expect(page.getByTestId("shortlist-ready")).toContainText(`${rows.length} matching`);
+  await expect(page.getByTestId("shortlist-status")).toHaveText("Needs review: waiting on your pick.");
+  await expectFullContent(page);
+});
+
+test("[#44 RD-04] the original #38 criteria hold: 10 entries in rank order with the same fields and Pick behavior", async ({ page }) => {
+  expect(await page.getByTestId("entry-name").allTextContents()).toEqual(rows.map((r, i) => `${i + 1}. ${r[2]}`));
+  await expectFullContent(page);
+  await page.getByTestId("pick").nth(2).click();
+  await expect(page.getByTestId("shortlist-status")).toContainText(`Picked for a Hunter run: ${rows[2][2]}`);
 });
