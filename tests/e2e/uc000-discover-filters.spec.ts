@@ -1,5 +1,5 @@
 /** Issue #38 - Discover filters, on-demand run, saved finds. Tests carry [#38 RD-NN]. */
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 const rows = readFileSync("data/scout/frisco-indian-shortlist.md", "utf8")
@@ -7,6 +7,29 @@ const rows = readFileSync("data/scout/frisco-indian-shortlist.md", "utf8")
   .filter((l) => /^\| \d+ \|/.test(l))
   .map((l) => l.split("|").map((s) => s.trim()));
 const ratingOf = (r: string[]) => Number(r[4].split(" ")[0]);
+
+const urlsOf = (r: string[]) => [...r.join("|").matchAll(/\]\((https?:[^\s]+?)\)\)/g)].map((m) => m[1]);
+const clean = (cell: string) => cell.replace(/\s*\(\[source\]\([^)]*(?:\([^)]*\)[^)]*)*\)\)/g, "").trim();
+
+/** Asserts every entry's cuisine, rating, reviews, takeout, red flags, reasons and source links. */
+async function expectFullContent(page: Page) {
+  const items = page.getByTestId("entry");
+  await expect(items).toHaveCount(rows.length);
+  for (const [i, r] of rows.entries()) {
+    const li = items.nth(i);
+    await expect(li.getByTestId("entry-name")).toHaveText(`${i + 1}. ${r[2]}`);
+    await expect(li.getByTestId("entry-cuisine")).toHaveText(r[3]);
+    await expect(li.getByTestId("entry-rating")).toContainText(clean(r[4]));
+    await expect(li.getByTestId("entry-reviews")).toContainText(`${clean(r[5])} reviews`);
+    await expect(li.getByTestId("entry-takeout-fit")).toContainText(`Takeout fit: ${r[6].split(":")[0]}`);
+    const evidence = li.getByTestId("evidence");
+    await expect(evidence.first()).toContainText(clean(r[6]).replace(/^Yes:\s*/, ""));
+    if (clean(r[7]) === "None found") await expect(li.getByTestId("no-red-flags")).toBeVisible();
+    for (const part of clean(r[8]).split(/;\s+/)) await expect(li.getByTestId("reason").filter({ hasText: part.slice(0, 40) })).toHaveCount(1);
+    const hrefs = await li.locator("a").evaluateAll((as) => as.map((a) => (a as HTMLAnchorElement).href));
+    expect(hrefs).toEqual(urlsOf(r));
+  }
+}
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/discover");
@@ -49,6 +72,51 @@ test("[#38 RD-03] changing a filter after a run marks the shortlist stale until 
   await expect(page.getByTestId("stale-notice")).toHaveCount(0);
 });
 
+test("[#40 RD-04] staleness covers more than one filter change (takeout and rating) and the revert case", async ({ page }) => {
+  const stale = page.getByTestId("stale-notice");
+  await page.getByTestId("find-merchants").click();
+  await expect(page.getByTestId("shortlist-ready")).toBeVisible();
+  await page.getByTestId("filter-takeout").click();
+  await expect(stale).toBeVisible();
+  await page.getByTestId("filter-rating").nth(0).click(); // 4.0+
+  await expect(stale).toBeVisible();
+  await page.getByTestId("filter-takeout").click(); // takeout reverted, rating still changed
+  await expect(stale).toBeVisible();
+  await page.getByTestId("filter-rating").nth(0).click(); // everything reverted
+  await expect(stale).toBeVisible();
+  await page.getByTestId("find-merchants").click();
+  await expect(page.getByTestId("shortlist-ready")).toBeVisible();
+  await expect(stale).toHaveCount(0);
+});
+
+test("[#40 RD-02] toggling a filter on then off keeps the shortlist stale until Find merchants is tapped", async ({ page }) => {
+  await page.getByTestId("find-merchants").click();
+  await expect(page.getByTestId("shortlist-ready")).toBeVisible();
+  await page.getByTestId("filter-takeout").click();
+  await page.getByTestId("filter-takeout").click();
+  await expect(page.getByTestId("stale-notice")).toBeVisible();
+  await page.getByTestId("find-merchants").click();
+  await expect(page.getByTestId("shortlist-ready")).toBeVisible();
+  await expect(page.getByTestId("stale-notice")).toHaveCount(0);
+});
+
+test("[#40 RD-01] running again clears the Pick, even when the picked merchant is still listed", async ({ page }) => {
+  await page.getByTestId("pick").nth(0).click();
+  await expect(page.getByTestId("shortlist-status")).toContainText("Picked for a Hunter run");
+  await page.getByTestId("find-merchants").click();
+  await expect(page.getByTestId("shortlist-ready")).toBeVisible();
+  await expect(page.getByTestId("entry")).toHaveCount(rows.length); // merchant retained
+  await expect(page.getByTestId("shortlist-status")).toHaveText("Needs review: waiting on your pick.");
+  await expect(page.getByTestId("picked-badge")).toHaveCount(0);
+  // also with a filter that retains the picked merchant (Athidhi Aalayam is 4.5)
+  await page.getByTestId("pick").nth(0).click();
+  await page.getByTestId("filter-rating").nth(2).click();
+  await page.getByTestId("find-merchants").click();
+  await expect(page.getByTestId("shortlist-ready")).toBeVisible();
+  await expect(page.getByTestId("entry-name").first()).toContainText(rows[0][2]);
+  await expect(page.getByTestId("shortlist-status")).toHaveText("Needs review: waiting on your pick.");
+});
+
 test("[#38 RD-04] Save this find lists it; tapping it re-applies the filters and re-runs", async ({ page }) => {
   await page.getByTestId("filter-cuisine").selectOption("Pizza");
   await page.getByTestId("save-name").fill("Pizza nights");
@@ -62,6 +130,31 @@ test("[#38 RD-04] Save this find lists it; tapping it re-applies the filters and
   await expect(page.getByTestId("entry")).toHaveCount(0);
 });
 
+test("[#40 RD-05] tapping a saved find restores the complete saved filter set", async ({ page }) => {
+  const rating = page.getByTestId("filter-rating");
+  const chips = ["filter-reviews", "filter-takeout", "filter-exclude-scouted"].map((id) => page.getByTestId(id));
+  await page.getByTestId("filter-cuisine").selectOption("Indian");
+  await rating.nth(1).click(); // 4.2+
+  for (const c of chips) await c.click();
+  await page.getByTestId("filter-subcity").selectOption("Plano");
+  await page.getByTestId("save-name").fill("Everything");
+  await page.getByTestId("save-find").click();
+  // change every one of them
+  await page.getByTestId("filter-cuisine").selectOption("Thai");
+  await rating.nth(1).click();
+  await rating.nth(2).click(); // 4.5+
+  for (const c of chips) await c.click();
+  await page.getByTestId("filter-subcity").selectOption("Prosper");
+  await page.getByTestId("saved-find").click();
+  await expect(page.getByTestId("filter-cuisine")).toHaveValue("Indian");
+  await expect(rating.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await expect(rating.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(rating.nth(2)).toHaveAttribute("aria-pressed", "false");
+  for (const c of chips) await expect(c).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("filter-subcity")).toHaveValue("Plano");
+  await expect(page.getByTestId("shortlist-ready")).toContainText("in Plano, Dallas-Fort Worth Metroplex, Texas");
+});
+
 test("[#38 RD-05] Shortlist ready names the selected area and the matching count", async ({ page }) => {
   await page.getByTestId("filter-reviews").click();
   await page.getByTestId("find-merchants").click();
@@ -73,15 +166,24 @@ test("[#38 RD-05] Shortlist ready names the selected area and the matching count
   await expect(page.getByTestId("shortlist-ready")).toContainText("0 matching merchants in Plano, Dallas-Fort Worth Metroplex, Texas");
 });
 
-test("[#38 RD-06] with no filters the content is unchanged, before and after a run", async ({ page }) => {
+test("[#40 RD-03] with no filters every entry's full content is unchanged before and after a run", async ({ page }) => {
+  await expectFullContent(page);
+  await page.getByTestId("find-merchants").click();
+  await expect(page.getByTestId("shortlist-ready")).toContainText(`${rows.length} matching`);
+  await expectFullContent(page);
+});
+
+test("[#40 RD-06] original #38 criteria hold: 10 entries in rank order, same fields, Pick works with no filters", async ({ page }) => {
   const names = async () => page.getByTestId("entry-name").allTextContents();
   const expected = rows.map((r, i) => `${i + 1}. ${r[2]}`);
+  expect(rows).toHaveLength(10);
   expect(await names()).toEqual(expected);
   await expect(page.getByTestId("shortlist-status")).toHaveText("Needs review: waiting on your pick.");
   await expect(page.getByTestId("pick")).toHaveCount(rows.length);
   await page.getByTestId("find-merchants").click();
   await expect(page.getByTestId("shortlist-ready")).toContainText(`${rows.length} matching`);
   expect(await names()).toEqual(expected);
+  await expectFullContent(page);
   await page.getByTestId("pick").nth(1).click();
   await expect(page.getByTestId("shortlist-status")).toContainText(`Picked for a Hunter run: ${rows[1][2]}`);
 });

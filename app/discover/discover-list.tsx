@@ -62,6 +62,8 @@ export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[]
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   // What the last run used; null until "Find merchants" is first tapped.
   const [ranWith, setRanWith] = useState<Filters | null>(null);
+  // True once any filter is touched after a run, even if it is toggled back.
+  const [touched, setTouched] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [saved, setSaved] = useState<SavedFind[]>([]);
   const [saveName, setSaveName] = useState("");
@@ -76,9 +78,12 @@ export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[]
     return () => { if (timer.current) clearTimeout(timer.current); };
   }, []);
 
-  const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setFilters((f) => ({ ...f, [k]: v }));
+  const set = <K extends keyof Filters>(k: K, v: Filters[K]) => {
+    setTouched(true);
+    setFilters((f) => ({ ...f, [k]: v }));
+  };
   const scanning = job?.status === "running";
-  const stale = ranWith !== null && !scanning && !sameFilters(ranWith, filters);
+  const stale = ranWith !== null && !scanning && (touched || !sameFilters(ranWith, filters));
   // Before any run the shortlist is the file as-is (unfiltered).
   const entries = ranWith ? applyFilters(allEntries, ranWith) : allEntries;
   const pickedEntry = entries.find((e) => e.rank === picked);
@@ -86,6 +91,8 @@ export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[]
   function run(f: Filters) {
     if (timer.current) clearTimeout(timer.current);
     const id = ++runId.current; // a newer run supersedes an older one
+    setPicked(null); // a new run starts back at "waiting on your pick"
+    setTouched(false);
     setJob({ id, status: "running" });
     timer.current = setTimeout(() => {
       if (runId.current !== id) return;
