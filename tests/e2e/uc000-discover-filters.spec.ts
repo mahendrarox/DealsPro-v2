@@ -28,7 +28,7 @@ test("[#38 RD-01] renders every filter control", async ({ page }) => {
   await expect(page.getByTestId("filter-segment").locator("option").first()).toHaveText("Family hero dish");
 });
 
-test("[#38 RD-02] Find merchants shows scanning, then the filtered shortlist at Needs review", async ({ page }) => {
+test("[#38 RD-02] [#47 RD-04] Find merchants shows scanning, then the filtered shortlist at Needs review", async ({ page }) => {
   await page.getByTestId("filter-rating").nth(2).click(); // 4.5+
   await page.getByTestId("find-merchants").click();
   await expect(page.getByTestId("run-status")).toContainText("Scanning");
@@ -52,7 +52,7 @@ test("[#38 RD-03] changing a filter after a run marks the shortlist stale until 
   await expect(page.getByTestId("stale-notice")).toHaveCount(0);
 });
 
-test("[#42 RD-05] [#40 RD-04] staleness covers more than one filter change (takeout and rating) and the revert case", async ({ page }) => {
+test("[#42 RD-05] [#40 RD-04] [#47 RD-04] staleness covers more than one filter change (takeout and rating) and the revert case", async ({ page }) => {
   const stale = page.getByTestId("stale-notice");
   await page.getByTestId("find-merchants").click();
   await expect(page.getByTestId("shortlist-ready")).toBeVisible();
@@ -110,7 +110,7 @@ test("[#38 RD-04] Save this find lists it; tapping it re-applies the filters and
   await expect(page.getByTestId("entry")).toHaveCount(0);
 });
 
-test("[#42 RD-05] [#40 RD-05] tapping a saved find restores the complete saved filter set", async ({ page }) => {
+test("[#42 RD-05] [#40 RD-05] [#47 RD-04] tapping a saved find restores the complete saved filter set", async ({ page }) => {
   const rating = page.getByTestId("filter-rating");
   const chips = ["filter-reviews", "filter-takeout", "filter-exclude-scouted"].map((id) => page.getByTestId(id));
   await page.getByTestId("filter-cuisine").selectOption("Indian");
@@ -180,7 +180,7 @@ test("[#42 RD-03] the Pick button is disabled during a scan and tapping it does 
   await expect(picks.first()).toBeEnabled();
 });
 
-test("[#42 RD-04] a Pick made during a scan does not survive: the run ends at Needs review", async ({ page }) => {
+test("[#42 RD-04] [#47 RD-04] a Pick made during a scan does not survive: the run ends at Needs review", async ({ page }) => {
   await page.getByTestId("find-merchants").click();
   await expect(page.getByTestId("run-status")).toContainText("Scanning");
   await page.getByTestId("pick").first().click({ force: true }); // Athidhi Aalayam, survives the filter

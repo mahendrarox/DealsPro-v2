@@ -27,14 +27,16 @@ export async function expectFullContent(page: Page, rows: string[][] = prodRows)
     const li = items.nth(i);
     await expect(li.getByTestId("entry-name")).toHaveText(`${i + 1}. ${r[2]}`);
     await expect(li.getByTestId("entry-cuisine")).toHaveText(r[3]);
-    await expect(li.getByTestId("entry-rating")).toContainText(clean(r[4]));
-    await expect(li.getByTestId("entry-reviews")).toContainText(`${clean(r[5])} reviews`);
-    await expect(li.getByTestId("entry-takeout-fit")).toContainText(`Takeout fit: ${r[6].split(":")[0]}`);
+    // Exact text, source-link label removed: "118 reviews" must not satisfy "18 reviews".
+    expect(await shownTexts(li.getByTestId("entry-rating"))).toEqual([clean(r[4])]);
+    expect(await shownTexts(li.getByTestId("entry-reviews"))).toEqual([`${clean(r[5])} reviews`]);
+    await expect(li.getByTestId("entry-takeout-fit")).toHaveText(`Takeout fit: ${r[6].split(":")[0].trim()}`);
     // Takeout evidence then red flags share the "evidence" test id, in that order.
     const takeout = factTexts(r[6]).map((t, k) => (k === 0 ? t.replace(/^(yes|no)\s*:?\s*/i, "") : t));
     const flags = clean(r[7]) === "None found" ? [] : factTexts(r[7]);
     expect(await shownTexts(li.getByTestId("evidence"))).toEqual([...takeout, ...flags]);
     await expect(li.getByTestId("no-red-flags")).toHaveCount(flags.length === 0 ? 1 : 0);
+    if (flags.length === 0) await expect(li.getByTestId("no-red-flags")).toHaveText("No red flags");
     const reasons = factTexts(r[8]);
     expect(reasons.length).toBeGreaterThan(0);
     expect(await shownTexts(li.getByTestId("reason"))).toEqual(reasons);
