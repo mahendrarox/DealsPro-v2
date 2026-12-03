@@ -8,9 +8,9 @@
  */
 import { test, expect } from "@playwright/test";
 
-test("test_uc000_skeleton_page_renders_on_mobile", async ({ page }) => {
+test("test_uc000_home_page_renders_on_mobile", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByTestId("skeleton-marker")).toBeVisible();
+  await expect(page.getByTestId("studio-nav")).toBeVisible();
 });
 
 test("test_uc000_viewport_is_phone_first", async ({ page }, testInfo) => {
