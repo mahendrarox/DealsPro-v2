@@ -1,6 +1,6 @@
 /** Issue #37 - Studio look and feel; Issue #47 - repair. Tests carry [#37 RD-NN] / [#47 RD-NN]. */
 import { test, expect } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { prodRows, expectFullContent } from "./discover-content";
 
 test("[#37 RD-01] [#47 RD-03] [#50 RD-05] home page shows Studio tabs in order with Discover active", async ({ page }) => {
@@ -19,7 +19,7 @@ test("[#37 RD-02] [#47 RD-03] [#50 RD-05] Pick buttons use the HelloDrop red and
   expect(family).toContain("DM Sans");
 });
 
-test("[#37 RD-03] [#47 RD-02] [#47 RD-04] [#50 RD-01] [#50 RD-04] home page proves all 10 Discover entries in full, and Pick names the merchant", async ({ page }) => {
+test("[#37 RD-03] [#47 RD-02] [#50 RD-01] [#50 RD-04] [#54 RD-02] home page proves all 10 Discover entries in full, and Pick names the merchant", async ({ page }) => {
   await page.goto("/");
   await expect(prodRows).toHaveLength(10);
   await expectFullContent(page, prodRows);
@@ -30,7 +30,7 @@ test("[#37 RD-03] [#47 RD-02] [#47 RD-04] [#50 RD-01] [#50 RD-04] home page prov
   await expectFullContent(page, prodRows);
 });
 
-test("[#47 RD-01] [#50 RD-04] switching tabs keeps Discover's Pick and filters", async ({ page }) => {
+test("[#47 RD-01] [#50 RD-04] [#54 RD-05] switching tabs keeps Discover's Pick and filters", async ({ page }) => {
   await page.goto("/");
   await page.getByTestId("filter-cuisine").selectOption({ index: 1 });
   const cuisine = await page.getByTestId("filter-cuisine").inputValue();
@@ -67,18 +67,31 @@ test("[#47 RD-01] [#50 RD-02] switching tabs keeps a narrowed run's exact mercha
   expect(await names()).toEqual(want);
 });
 
-test("[#50 RD-03] the #47 RD-04 tag now covers a search run, a filter revert, a saved-find restore and Pick-during-scan", async () => {
-  const src = readFileSync("tests/e2e/uc000-discover-filters.spec.ts", "utf8");
-  for (const title of [
+test("[#50 RD-03] [#54 RD-01] [#54 RD-03] [#54 RD-04] the #47 RD-04 tag covers exactly four tests across the whole suite", async () => {
+  const tag = "[#47 " + "RD-04]";
+  const files = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? files(`${dir}/${e.name}`) : /\.(spec|test)\.ts$/.test(e.name) ? [`${dir}/${e.name}`] : [],
+    );
+  const tagged: string[] = [];
+  for (const f of files("tests")) {
+    for (const l of readFileSync(f, "utf8").split("\n")) {
+      const m = l.match(/^\s*(?:test|it)\(\s*"(.*?)"/);
+      if (m && m[1].includes(tag)) tagged.push(`${f}::${m[1].replace(/\[#\d+ RD-\d+\]\s*/g, "")}`);
+    }
+  }
+  const filters = "tests/e2e/uc000-discover-filters.spec.ts";
+  const expected = [
     "Find merchants shows scanning, then the filtered shortlist",
     "staleness covers more than one filter change",
     "tapping a saved find restores the complete saved filter set",
     "a Pick made during a scan does not survive",
-  ]) {
-    const line = src.split("\n").find((l) => l.startsWith("test(") && l.includes(title));
-    expect(line, title).toContain("[#47 RD-04]");
+  ];
+  expect(tagged).toHaveLength(4);
+  for (const title of expected) {
+    expect(tagged.filter((t) => t.startsWith(filters) && t.includes(title)), title).toHaveLength(1);
   }
-  expect(src.match(/\[#47 RD-04\]/g)).toHaveLength(4);
+  expect(tagged.every((t) => t.startsWith(filters))).toBe(true);
 });
 
 test("[#37 RD-04] [#47 RD-03] [#50 RD-05] non-Discover tabs show a coming-soon state", async ({ page }) => {
