@@ -39,9 +39,9 @@ export function StudioShell({ children }: { children: ReactNode }) {
         </div>
       </header>
       <main style={{ maxWidth: 720, margin: "0 auto", padding: 16 }}>
-        {active === "Discover" ? (
-          children
-        ) : (
+        {/* Discover stays mounted so its Pick, filters, run results and stale state survive tab switches. */}
+        <div hidden={active !== "Discover"}>{children}</div>
+        {active !== "Discover" && (
           <section data-testid="coming-soon" style={{ background: "#fff", border: "1px solid #ddd", borderRadius: 12, padding: 24 }}>
             <h1 style={{ fontSize: 22, margin: "0 0 8px" }}>{active}</h1>
             <p style={{ margin: 0, fontSize: 15, color: "#555" }}>Coming soon. This screen is a later slice.</p>
