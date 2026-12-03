@@ -19,7 +19,7 @@ test("[#37 RD-02] [#47 RD-03] [#50 RD-05] Pick buttons use the HelloDrop red and
   expect(family).toContain("DM Sans");
 });
 
-test("[#37 RD-03] [#47 RD-02] [#50 RD-01] [#50 RD-04] [#54 RD-02] home page proves all 10 Discover entries in full, and Pick names the merchant", async ({ page }) => {
+test("[#37 RD-03] [#47 RD-02] [#50 RD-01] [#50 RD-04] [#54 RD-02] [#61 RD-04] home page proves all 10 Discover entries in full, and Pick names the merchant", async ({ page }) => {
   await page.goto("/");
   await expect(prodRows).toHaveLength(10);
   await expectFullContent(page, prodRows);
@@ -30,7 +30,7 @@ test("[#37 RD-03] [#47 RD-02] [#50 RD-01] [#50 RD-04] [#54 RD-02] home page prov
   await expectFullContent(page, prodRows);
 });
 
-test("[#47 RD-01] [#50 RD-04] [#54 RD-05] switching tabs keeps Discover's Pick and filters", async ({ page }) => {
+test("[#47 RD-01] [#50 RD-04] [#54 RD-05] [#61 RD-04] switching tabs keeps Discover's Pick and filters", async ({ page }) => {
   await page.goto("/");
   await page.getByTestId("filter-cuisine").selectOption({ index: 1 });
   const cuisine = await page.getByTestId("filter-cuisine").inputValue();
@@ -67,7 +67,7 @@ test("[#47 RD-01] [#50 RD-02] switching tabs keeps a narrowed run's exact mercha
   expect(await names()).toEqual(want);
 });
 
-test("[#50 RD-03] [#54 RD-01] [#54 RD-03] [#54 RD-04] the #47 RD-04 tag covers exactly four tests across the whole suite", async () => {
+test("[#50 RD-03] [#61 RD-02] [#61 RD-03] [#54 RD-01] [#54 RD-03] [#54 RD-04] the #47 RD-04 tag covers exactly four tests across the whole suite", async () => {
   const tag = "[#47 " + "RD-04]";
   const files = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
