@@ -1,6 +1,35 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DiscoverEntry, Fact } from "../../lib/discover/shortlist-file";
+import {
+  applyFilters, areaLabel, sameFilters, DEFAULT_FILTERS, STATES, METROS, SUB_CITIES, SEGMENTS,
+  CUISINE_OPTIONS, MERCHANT_TYPES, RATING_CHIPS, type Filters,
+} from "../../lib/discover/filters";
+
+const SAVED_KEY = "dealspro.discover.savedFinds";
+const SCAN_MS = 600;
+interface SavedFind { name: string; filters: Filters }
+interface Job { id: number; status: "running" | "done" | "needs review" }
+
+const ctl = { minHeight: 44, minWidth: 44, fontSize: 15, padding: "0 12px" } as const;
+const field = { display: "grid", gap: 4, fontSize: 14 } as const;
+
+function Chip({ on, onClick, children, testId, disabled }: {
+  on: boolean; onClick: () => void; children: React.ReactNode; testId: string; disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-pressed={on}
+      disabled={disabled}
+      onClick={onClick}
+      style={{ ...ctl, border: "1px solid #888", borderRadius: 22, background: on ? "#222" : "#fff", color: on ? "#fff" : "#222" }}
+    >
+      {children}
+    </button>
+  );
+}
 
 const linkStyle = {
   display: "inline-flex",
@@ -28,11 +57,136 @@ function FactLine({ fact, testId }: { fact: Fact; testId?: string }) {
   );
 }
 
-export function DiscoverList({ entries }: { entries: DiscoverEntry[] }) {
+export function DiscoverList({ entries: allEntries }: { entries: DiscoverEntry[] }) {
   const [picked, setPicked] = useState<number | null>(null);
+  const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  // What the last run used; null until "Find merchants" is first tapped.
+  const [ranWith, setRanWith] = useState<Filters | null>(null);
+  const [job, setJob] = useState<Job | null>(null);
+  const [saved, setSaved] = useState<SavedFind[]>([]);
+  const [saveName, setSaveName] = useState("");
+  const runId = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_KEY);
+      if (raw) setSaved(JSON.parse(raw) as SavedFind[]);
+    } catch { /* saved finds are a convenience; ignore bad storage */ }
+    return () => { if (timer.current) clearTimeout(timer.current); };
+  }, []);
+
+  const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setFilters((f) => ({ ...f, [k]: v }));
+  const scanning = job?.status === "running";
+  const stale = ranWith !== null && !scanning && !sameFilters(ranWith, filters);
+  // Before any run the shortlist is the file as-is (unfiltered).
+  const entries = ranWith ? applyFilters(allEntries, ranWith) : allEntries;
   const pickedEntry = entries.find((e) => e.rank === picked);
+
+  function run(f: Filters) {
+    if (timer.current) clearTimeout(timer.current);
+    const id = ++runId.current; // a newer run supersedes an older one
+    setJob({ id, status: "running" });
+    timer.current = setTimeout(() => {
+      if (runId.current !== id) return;
+      setRanWith(f);
+      setJob({ id, status: "needs review" });
+    }, SCAN_MS);
+  }
+
+  function saveFind() {
+    const name = saveName.trim() || `Find ${saved.length + 1}`;
+    const next = [...saved.filter((s) => s.name !== name), { name, filters }];
+    setSaved(next);
+    setSaveName("");
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  }
+
+  function rerun(s: SavedFind) {
+    setFilters(s.filters);
+    run(s.filters);
+  }
+
   return (
     <>
+      <section aria-label="Saved finds" data-testid="saved-finds" style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "0 0 16px" }}>
+        <strong style={{ fontSize: 14, alignSelf: "center" }}>Saved finds:</strong>
+        {saved.length === 0 && <span data-testid="no-saved-finds" style={{ fontSize: 14, alignSelf: "center" }}>none yet</span>}
+        {saved.map((s) => (
+          <button key={s.name} type="button" data-testid="saved-find" onClick={() => rerun(s)}
+            style={{ ...ctl, border: "1px solid #888", borderRadius: 22, background: "#fff" }}>
+            {s.name}
+          </button>
+        ))}
+      </section>
+      <section aria-label="Filters" data-testid="filters" style={{ display: "grid", gap: 12, margin: "0 0 16px" }}>
+        <label style={field}>State
+          <select data-testid="filter-state" value={filters.state} onChange={(e) => set("state", e.target.value)} style={ctl}>
+            {STATES.map((x) => <option key={x}>{x}</option>)}
+          </select>
+        </label>
+        <label style={field}>Metro
+          <select data-testid="filter-metro" value={filters.metro} onChange={(e) => set("metro", e.target.value)} style={ctl}>
+            {METROS.map((x) => <option key={x}>{x}</option>)}
+          </select>
+        </label>
+        <label style={field}>Sub-city
+          <select data-testid="filter-subcity" value={filters.subCity} onChange={(e) => set("subCity", e.target.value)} style={ctl}>
+            {SUB_CITIES.map((x) => <option key={x}>{x}</option>)}
+          </select>
+        </label>
+        <label style={field}>Segment
+          <select data-testid="filter-segment" value={filters.segment} onChange={(e) => set("segment", e.target.value)} style={ctl}>
+            {SEGMENTS.map((x) => <option key={x.value} value={x.value} disabled={!x.enabled}>{x.label}{x.enabled ? "" : " (later)"}</option>)}
+          </select>
+        </label>
+        <label style={field}>Cuisine
+          <select data-testid="filter-cuisine" value={filters.cuisine} onChange={(e) => set("cuisine", e.target.value)} style={ctl}>
+            <option value="">Any cuisine</option>
+            {CUISINE_OPTIONS.map((x) => <option key={x}>{x}</option>)}
+          </select>
+        </label>
+        <label style={field}>Merchant type
+          <select data-testid="filter-merchant-type" value={filters.merchantType} onChange={(e) => set("merchantType", e.target.value)} style={ctl}>
+            {MERCHANT_TYPES.map((x) => <option key={x.value} disabled={!x.enabled}>{x.value}{x.enabled ? "" : " (later)"}</option>)}
+          </select>
+        </label>
+        <div role="group" aria-label="Minimum rating" style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <span style={{ fontSize: 14 }}>Minimum rating</span>
+          {RATING_CHIPS.map((r) => (
+            <Chip key={r} testId="filter-rating" on={filters.minRating === r}
+              onClick={() => set("minRating", filters.minRating === r ? null : r)}>{r.toFixed(1)}+</Chip>
+          ))}
+        </div>
+        <Chip testId="filter-reviews" on={filters.reviews100} onClick={() => set("reviews100", !filters.reviews100)}>100+ reviews</Chip>
+        <Chip testId="filter-takeout" on={filters.takeoutOnly} onClick={() => set("takeoutOnly", !filters.takeoutOnly)}>Takeout-ready only</Chip>
+        <Chip testId="filter-exclude-scouted" on={filters.excludeScouted} onClick={() => set("excludeScouted", !filters.excludeScouted)}>Exclude already scouted</Chip>
+        <button type="button" data-testid="find-merchants" onClick={() => run(filters)} disabled={scanning}
+          style={{ ...ctl, fontSize: 16, fontWeight: 600 }}>
+          Find merchants
+        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input data-testid="save-name" aria-label="Name for this find" placeholder="Name this find" value={saveName}
+            onChange={(e) => setSaveName(e.target.value)} style={{ ...ctl, flex: 1, minWidth: 120 }} />
+          <button type="button" data-testid="save-find" onClick={saveFind} style={ctl}>Save this find</button>
+        </div>
+      </section>
+      {job && (
+        <p data-testid="run-status" style={{ margin: "0 0 8px", fontSize: 14 }}>
+          {scanning ? "Scanning…" : "Shortlist ready"}
+          {` · Run ${job.id}: ${job.status}`}
+        </p>
+      )}
+      {ranWith && !scanning && (
+        <p data-testid="shortlist-ready" style={{ margin: "0 0 8px", fontWeight: 600, overflowWrap: "anywhere" }}>
+          {`Shortlist ready: ${entries.length} matching ${entries.length === 1 ? "merchant" : "merchants"} in ${areaLabel(ranWith)}.`}
+        </p>
+      )}
+      {stale && (
+        <p data-testid="stale-notice" role="status" style={{ margin: "0 0 8px", fontSize: 14, color: "#8a4b00" }}>
+          Stale: the filters changed since this shortlist was found. Tap Find merchants to refresh it.
+        </p>
+      )}
       <p
         data-testid="shortlist-status"
         style={{ fontWeight: 600, margin: "0 0 16px", overflowWrap: "anywhere" }}
