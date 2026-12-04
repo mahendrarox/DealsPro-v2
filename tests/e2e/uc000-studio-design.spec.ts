@@ -67,31 +67,46 @@ test("[#47 RD-01] [#50 RD-02] switching tabs keeps a narrowed run's exact mercha
   expect(await names()).toEqual(want);
 });
 
-test("[#50 RD-03] [#61 RD-02] [#61 RD-03] [#54 RD-01] [#54 RD-03] [#54 RD-04] the #47 RD-04 tag covers exactly four tests across the whole suite", async () => {
-  const tag = "[#47 " + "RD-04]";
-  const files = (dir: string): string[] =>
-    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-      e.isDirectory() ? files(`${dir}/${e.name}`) : /\.(spec|test)\.ts$/.test(e.name) ? [`${dir}/${e.name}`] : [],
-    );
-  const tagged: string[] = [];
-  for (const f of files("tests")) {
-    for (const l of readFileSync(f, "utf8").split("\n")) {
-      const m = l.match(/^\s*(?:test|it)\(\s*"(.*?)"/);
-      if (m && m[1].includes(tag)) tagged.push(`${f}::${m[1].replace(/\[#\d+ RD-\d+\]\s*/g, "")}`);
-    }
+// Collects `path::full title` (tags stripped) for every test whose title carries `tag`.
+// Reads whole files so single-quoted, backtick and multiline titles are seen too.
+function taggedTitles(path: string, source: string, tag: string): string[] {
+  const call = new RegExp("\\b(?:test|it)(?:\\.\\w+)*\\(\\s*([\"'`])((?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*)\\1", "g");
+  const out: string[] = [];
+  for (const m of source.matchAll(call)) {
+    if (m[2].includes(tag)) out.push(`${path}::${m[2].replace(/\[#\d+ RD-\d+\]\s*/g, "")}`);
   }
+  return out;
+}
+
+const files = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? files(`${dir}/${e.name}`) : /\.(spec|test)\.ts$/.test(e.name) ? [`${dir}/${e.name}`] : [],
+  );
+
+test("[#50 RD-03] [#61 RD-02] [#61 RD-03] [#54 RD-01] [#54 RD-03] [#54 RD-04] [#59 RD-01] [#59 RD-03] the #47 RD-04 tag covers exactly four tests across the whole suite", async () => {
+  const tag = "[#47 " + "RD-04]";
+  const tagged = files("tests").flatMap((f) => taggedTitles(f, readFileSync(f, "utf8"), tag));
   const filters = "tests/e2e/uc000-discover-filters.spec.ts";
   const expected = [
-    "Find merchants shows scanning, then the filtered shortlist",
-    "staleness covers more than one filter change",
+    "Find merchants shows scanning, then the filtered shortlist at Needs review",
+    "staleness covers more than one filter change (takeout and rating) and the revert case",
     "tapping a saved find restores the complete saved filter set",
-    "a Pick made during a scan does not survive",
-  ];
-  expect(tagged).toHaveLength(4);
-  for (const title of expected) {
-    expect(tagged.filter((t) => t.startsWith(filters) && t.includes(title)), title).toHaveLength(1);
-  }
-  expect(tagged.every((t) => t.startsWith(filters))).toBe(true);
+    "a Pick made during a scan does not survive: the run ends at Needs review",
+  ].map((t) => `${filters}::${t}`);
+  expect([...tagged].sort()).toEqual([...expected].sort());
+});
+
+test("[#59 RD-02] [#59 RD-03] the mapping check detects a fifth tag on single-quoted and multiline titles", async () => {
+  const tag = "[#47 " + "RD-04]";
+  const t = "te" + "st(";
+  const single = t + "'[#1 RD-01] " + tag + " sneaky single-quoted', async () => {});";
+  const multi = t + "\n  \"[#1 RD-02] " + tag + " sneaky multiline\",\n  async () => {});";
+  const ticks = t + "`" + tag + " sneaky backtick`, async () => {});";
+  expect(taggedTitles("x", single, tag)).toEqual(["x::sneaky single-quoted"]);
+  expect(taggedTitles("x", multi, tag)).toEqual(["x::sneaky multiline"]);
+  expect(taggedTitles("x", ticks, tag)).toEqual(["x::sneaky backtick"]);
+  expect(taggedTitles("x", single + multi, tag)).toHaveLength(2);
+  expect(taggedTitles("x", t + "'untagged', () => {});", tag)).toEqual([]);
 });
 
 test("[#37 RD-04] [#47 RD-03] [#50 RD-05] non-Discover tabs show a coming-soon state", async ({ page }) => {
