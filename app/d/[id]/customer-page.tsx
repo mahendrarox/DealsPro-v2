@@ -9,5 +9,5 @@ export function CustomerPage({ id }: { id: string }) {
   useEffect(() => { setDrop(loadDrops().find((d) => d.id === id) ?? null); }, [id]);
   if (drop === undefined) return null;
   if (drop === null) return <main style={{ padding: 16 }}>Drop not found.</main>;
-  return <CustomerDrop drop={drop} />;
+  return <><div data-testid="preview-label" style={{ textAlign: "center", fontSize: 13, fontWeight: 600, padding: 8, background: "#eee" }}>Customer preview</div><CustomerDrop drop={drop} /></>;
 }

@@ -24,6 +24,8 @@ export type Drop = {
   status: "draft"; // UC-020: unpublished. Publishing is out of scope (Marshall).
   restaurantConfirmed: boolean;
   confirmationVoided: boolean;
+  /** Per-record revision; bumped on every save so a stale tab's edit is detected. */
+  rev: number;
 };
 
 export type DropInput = {
@@ -74,6 +76,7 @@ export function createDrop(i: DropInput): Drop {
     status: "draft",
     restaurantConfirmed: false,
     confirmationVoided: false,
+    rev: 0,
   };
 }
 

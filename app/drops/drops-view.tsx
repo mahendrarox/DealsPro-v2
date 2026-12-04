@@ -2,7 +2,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { BUNDLE_SERVES, confirmDrop, createDrop, editDrop, validateDrop, type Drop } from "../../lib/drops/drop";
 import { DropCard, DropReview } from "./drop-views";
-import { loadDrops, saveDrops } from "./store";
+import { addDrop, DROPS_KEY, loadDrops, saveDrop } from "./store";
 
 const field: CSSProperties = { display: "block", width: "100%", boxSizing: "border-box", minHeight: 44, fontSize: 16, padding: 8, marginBottom: 8, fontFamily: "inherit" };
 const btn: CSSProperties = { minHeight: 44, minWidth: 44, padding: "0 14px", fontSize: 15, fontWeight: 600, fontFamily: "inherit", cursor: "pointer", marginRight: 8, marginBottom: 8 };
@@ -13,9 +13,14 @@ export function DropsView() {
   const [form, setForm] = useState(blank);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
-  useEffect(() => { setDrops(loadDrops()); setReady(true); }, []);
-  useEffect(() => { if (ready) saveDrops(drops); }, [drops, ready]);
+  const [portionDraft, setPortionDraft] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    setDrops(loadDrops());
+    const onStorage = (e: StorageEvent) => { if (e.key === DROPS_KEY) setDrops(loadDrops()); };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   const set = (k: keyof typeof blank) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
 
   function save() {
@@ -23,11 +28,21 @@ export function DropsView() {
     setErrors(errs);
     if (Object.keys(errs).length) return;
     const d = createDrop(form);
-    setDrops([d, ...drops]);
-    setSelected(d.id);
+    addDrop(d);
+    setDrops(loadDrops());
+    select(d.id);
     setForm(blank);
   }
-  const update = (d: Drop) => setDrops(drops.map((x) => (x.id === d.id ? d : x)));
+  /** Persist one record against the revision this tab last saw; on conflict, show what is stored instead. */
+  function update(d: Drop, base: Drop) {
+    const r = saveDrop(d, base.rev);
+    setDrops(loadDrops());
+    if (r.ok) { setNotice(""); return true; }
+    setPortionDraft(null);
+    setNotice("This Drop was changed in another tab. Your edit was not applied; the latest version is shown.");
+    return false;
+  }
+  const select = (id: string) => { setSelected(id); setPortionDraft(null); setNotice(""); };
   const sel = drops.find((d) => d.id === selected);
 
   return (
@@ -56,23 +71,38 @@ export function DropsView() {
         {drops.map((d) => (
           <div key={d.id}>
             <DropCard drop={d} />
-            <button type="button" data-testid="open-review" style={btn} onClick={() => setSelected(d.id)}>Review</button>
+            <button type="button" data-testid="open-review" style={btn} onClick={() => select(d.id)}>Review</button>
             <a data-testid="open-customer" href={`/d/${d.id}`} style={{ ...btn, display: "inline-flex", alignItems: "center", color: "#111" }}>Customer page</a>
           </div>
         ))}
       </div>
-      {sel && (
-        <div>
-          <DropReview drop={sel} />
-          <button type="button" data-testid="confirm" style={btn} onClick={() => update(confirmDrop(sel))}>Mark restaurant confirmed</button>
-          <label>Edit portion<input data-testid="e-portion" style={field} value={sel.portion} onChange={(e) => update(editDrop(sel, { portion: e.target.value }))} /></label>
-          <label>Edit serves
-            <select data-testid="e-serves" style={field} value={sel.serves} onChange={(e) => update(editDrop(sel, { serves: e.target.value as Drop["serves"] }))}>
-              {BUNDLE_SERVES.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </label>
-        </div>
-      )}
+      {sel && (() => {
+        const portion = portionDraft ?? sel.portion;
+        const portionError = portion.trim() ? "" : "Exact portion is required";
+        return (
+          <div>
+            <DropReview drop={sel} />
+            {notice && <div data-testid="conflict-notice" role="alert" style={{ color: "#b00020" }}>{notice}</div>}
+            <button type="button" data-testid="confirm" style={btn} onClick={() => {
+              if (portionError) return;
+              if (Object.keys(validateDrop(sel)).length) return;
+              update(confirmDrop(sel), sel);
+            }}>Mark restaurant confirmed</button>
+            <label>Edit portion<input data-testid="e-portion" style={field} value={portion} onChange={(e) => {
+              const v = e.target.value;
+              setPortionDraft(v);
+              if (!v.trim()) return; // incomplete edit stays in form state only
+              if (update(editDrop(sel, { portion: v }), sel)) setPortionDraft(null);
+            }} /></label>
+            {portionError && <div data-testid="portion-error" role="alert" style={{ color: "#b00020" }}>{portionError}</div>}
+            <label>Edit serves
+              <select data-testid="e-serves" style={field} value={sel.serves} onChange={(e) => update(editDrop(sel, { serves: e.target.value as Drop["serves"] }), sel)}>
+                {BUNDLE_SERVES.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label>
+          </div>
+        );
+      })()}
     </div>
   );
 }
