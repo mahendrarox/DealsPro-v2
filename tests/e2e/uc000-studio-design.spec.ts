@@ -69,7 +69,33 @@ test("[#47 RD-01] [#50 RD-02] switching tabs keeps a narrowed run's exact mercha
 
 // Collects `path::full title` (tags stripped) for every test whose title carries `tag`.
 // Reads whole files so single-quoted, backtick and multiline titles are seen too.
-function taggedTitles(path: string, source: string, tag: string): string[] {
+// Comments are blanked first (string-aware), so a commented-out test call is not counted.
+function stripComments(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === "\"" || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== c) j += src[j] === "\\" ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+    } else if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end < 0 ? src.length : end + 2;
+      out += " ";
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
+
+function taggedTitles(path: string, rawSource: string, tag: string): string[] {
+  const source = stripComments(rawSource);
   const call = new RegExp("\\b(?:test|it)(?:\\.\\w+)*\\(\\s*([\"'`])((?:\\\\[\\s\\S]|(?!\\1)[^\\\\])*)\\1", "g");
   const out: string[] = [];
   for (const m of source.matchAll(call)) {
@@ -83,17 +109,19 @@ const files = (dir: string): string[] =>
     e.isDirectory() ? files(`${dir}/${e.name}`) : /\.(spec|test)\.ts$/.test(e.name) ? [`${dir}/${e.name}`] : [],
   );
 
+const mappingFile = "tests/e2e/uc000-discover-filters.spec.ts";
+const expectedMapped = [
+  "Find merchants shows scanning, then the filtered shortlist at Needs review",
+  "staleness covers more than one filter change (takeout and rating) and the revert case",
+  "tapping a saved find restores the complete saved filter set",
+  "a Pick made during a scan does not survive: the run ends at Needs review",
+].map((t) => `${mappingFile}::${t}`);
+const assertMapping = (tagged: string[]) => expect([...tagged].sort()).toEqual([...expectedMapped].sort());
+
 test("[#50 RD-03] [#61 RD-02] [#61 RD-03] [#54 RD-01] [#54 RD-03] [#54 RD-04] [#59 RD-01] [#59 RD-03] the #47 RD-04 tag covers exactly four tests across the whole suite", async () => {
   const tag = "[#47 " + "RD-04]";
   const tagged = files("tests").flatMap((f) => taggedTitles(f, readFileSync(f, "utf8"), tag));
-  const filters = "tests/e2e/uc000-discover-filters.spec.ts";
-  const expected = [
-    "Find merchants shows scanning, then the filtered shortlist at Needs review",
-    "staleness covers more than one filter change (takeout and rating) and the revert case",
-    "tapping a saved find restores the complete saved filter set",
-    "a Pick made during a scan does not survive: the run ends at Needs review",
-  ].map((t) => `${filters}::${t}`);
-  expect([...tagged].sort()).toEqual([...expected].sort());
+  assertMapping(tagged);
 });
 
 test("[#59 RD-02] [#59 RD-03] the mapping check detects a fifth tag on single-quoted and multiline titles", async () => {
@@ -107,6 +135,41 @@ test("[#59 RD-02] [#59 RD-03] the mapping check detects a fifth tag on single-qu
   expect(taggedTitles("x", ticks, tag)).toEqual(["x::sneaky backtick"]);
   expect(taggedTitles("x", single + multi, tag)).toHaveLength(2);
   expect(taggedTitles("x", t + "'untagged', () => {});", tag)).toEqual([]);
+});
+
+test("[#69 RD-01] the mapping assertion rejects the four valid titles plus a fifth single-quoted title", async () => {
+  const tag = "[#47 " + "RD-04]";
+  const t = "te" + "st(";
+  const fifth = t + "'" + tag + " sneaky fifth', async () => {});";
+  const four = expectedMapped.map((e) => t + "'" + tag + " " + e.split("::")[1] + "', () => {});").join("\n");
+  assertMapping(taggedTitles(mappingFile, four, tag));
+  const withFifth = taggedTitles(mappingFile, four + "\n" + fifth, tag);
+  expect(withFifth).toHaveLength(5);
+  expect(() => assertMapping(withFifth)).toThrow();
+});
+
+test("[#69 RD-02] the mapping assertion rejects the four valid titles plus a fifth backtick title containing a newline", async () => {
+  const tag = "[#47 " + "RD-04]";
+  const t = "te" + "st(";
+  const four = expectedMapped.map((e) => t + "'" + tag + " " + e.split("::")[1] + "', () => {});").join("\n");
+  const fifth = t + "`" + tag + " sneaky\nfifth`, async () => {});";
+  const withFifth = taggedTitles(mappingFile, four + "\n" + fifth, tag);
+  expect(withFifth).toHaveLength(5);
+  expect(() => assertMapping(withFifth)).toThrow();
+});
+
+test("[#69 RD-03] a commented-out tagged test call is not counted, so the mapping fails", async () => {
+  const tag = "[#47 " + "RD-04]";
+  const t = "te" + "st(";
+  const call = (e: string) => t + "'" + tag + " " + e.split("::")[1] + "', () => {});";
+  const all = expectedMapped.map(call);
+  assertMapping(taggedTitles(mappingFile, all.join("\n"), tag));
+  const lineOut = [`// ${all[0]}`, ...all.slice(1)].join("\n");
+  expect(taggedTitles(mappingFile, lineOut, tag)).toHaveLength(3);
+  expect(() => assertMapping(taggedTitles(mappingFile, lineOut, tag))).toThrow();
+  const blockOut = [`/* ${all[1]}\n*/`, all[0], ...all.slice(2)].join("\n");
+  expect(() => assertMapping(taggedTitles(mappingFile, blockOut, tag))).toThrow();
+  expect(taggedTitles("x", t + "'" + tag + " see http://a.b', () => {});", tag)).toEqual(["x::see http://a.b"]);
 });
 
 test("[#37 RD-04] [#47 RD-03] [#50 RD-05] non-Discover tabs show a coming-soon state", async ({ page }) => {
