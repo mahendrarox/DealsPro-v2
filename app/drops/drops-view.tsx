@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { BUNDLE_SERVES, confirmDrop, createDrop, editDrop, validateDrop, type Drop } from "../../lib/drops/drop";
 import { DropCard, DropReview } from "./drop-views";
 import { addDrop, DROPS_KEY, loadDrops, saveDrop } from "./store";
@@ -15,34 +15,47 @@ export function DropsView() {
   const [selected, setSelected] = useState<string | null>(null);
   const [portionDraft, setPortionDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  /** The record as it was when the portion edit began; kept until commit, conflict, or cancel. */
+  const [editBase, setEditBase] = useState<Drop | null>(null);
+  /** Latest displayed records, and this tab's in-flight save (so a second action starts from its result). */
+  const dropsRef = useRef<Drop[]>([]);
+  const pending = useRef<Promise<unknown>>(Promise.resolve());
+  const show = (all: Drop[]) => { dropsRef.current = all; setDrops(all); };
   useEffect(() => {
-    setDrops(loadDrops());
-    const onStorage = (e: StorageEvent) => { if (e.key === DROPS_KEY) setDrops(loadDrops()); };
+    show(loadDrops());
+    const onStorage = (e: StorageEvent) => { if (e.key === DROPS_KEY) show(loadDrops()); };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
   const set = (k: keyof typeof blank) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
 
-  function save() {
+  async function save() {
     const errs = validateDrop(form);
     setErrors(errs);
     if (Object.keys(errs).length) return;
     const d = createDrop(form);
-    addDrop(d);
-    setDrops(loadDrops());
+    await addDrop(d);
+    show(loadDrops());
     select(d.id);
     setForm(blank);
   }
   /** Persist one record against the revision this tab last saw; on conflict, show what is stored instead. */
-  function update(d: Drop, base: Drop) {
-    const r = saveDrop(d, base.rev);
-    setDrops(loadDrops());
+  async function update(d: Drop, base: Drop) {
+    const r = await saveDrop(d, base.rev);
+    show(loadDrops());
     if (r.ok) { setNotice(""); return true; }
     setPortionDraft(null);
+    setEditBase(null);
     setNotice("This Drop was changed in another tab. Your edit was not applied; the latest version is shown.");
     return false;
   }
-  const select = (id: string) => { setSelected(id); setPortionDraft(null); setNotice(""); };
+  /** Queues an action behind this tab's own in-flight save, handing it the record as now displayed. */
+  function after(id: string, fn: (cur: Drop) => Promise<boolean>): Promise<boolean> {
+    const run = pending.current.then(() => { const cur = dropsRef.current.find((x) => x.id === id); return cur ? fn(cur) : false; });
+    pending.current = run.catch(() => false);
+    return run;
+  }
+  const select = (id: string) => { setSelected(id); setPortionDraft(null); setEditBase(null); setNotice(""); };
   const sel = drops.find((d) => d.id === selected);
 
   return (
@@ -86,17 +99,23 @@ export function DropsView() {
             <button type="button" data-testid="confirm" style={btn} onClick={() => {
               if (portionError) return;
               if (Object.keys(validateDrop(sel)).length) return;
-              update(confirmDrop(sel), sel);
+              void after(sel.id, (cur) => update(confirmDrop(cur), cur));
             }}>Mark restaurant confirmed</button>
             <label>Edit portion<input data-testid="e-portion" style={field} value={portion} onChange={(e) => {
               const v = e.target.value;
               setPortionDraft(v);
-              if (!v.trim()) return; // incomplete edit stays in form state only
-              if (update(editDrop(sel, { portion: v }), sel)) setPortionDraft(null);
+              void after(sel.id, async (cur) => {
+                const base = editBase ?? cur; // revision captured when the edit begins
+                if (!editBase) setEditBase(base);
+                if (!v.trim()) return false; // incomplete edit stays in form state only
+                const ok = await update(editDrop(base, { portion: v }), base);
+                if (ok) { setPortionDraft(null); setEditBase(null); }
+                return ok;
+              });
             }} /></label>
             {portionError && <div data-testid="portion-error" role="alert" style={{ color: "#b00020" }}>{portionError}</div>}
             <label>Edit serves
-              <select data-testid="e-serves" style={field} value={sel.serves} onChange={(e) => update(editDrop(sel, { serves: e.target.value as Drop["serves"] }), sel)}>
+              <select data-testid="e-serves" style={field} value={sel.serves} onChange={(e) => { const v = e.target.value as Drop["serves"]; void after(sel.id, (cur) => update(editDrop(cur, { serves: v }), cur)); }}>
                 {BUNDLE_SERVES.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </label>

@@ -10,21 +10,35 @@ export function loadDrops(): Drop[] {
 }
 function write(all: Drop[]): void { localStorage.setItem(DROPS_KEY, JSON.stringify(all)); }
 
-/** Adds one new record to the freshest stored list, so another tab's drafts are never overwritten. */
-export function addDrop(d: Drop): void { write([d, ...loadDrops().filter((x) => x.id !== d.id)]); }
+const LOCK = "hellodrop.drops.lock";
+
+/** Runs a read-check-write as one transaction across tabs (Web Locks); falls back to direct run if unavailable. */
+async function transaction<T>(fn: () => T): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks) return fn();
+  return locks.request(LOCK, async () => fn());
+}
+
+/** Adds one new record inside a transaction, so another tab's records are never overwritten. */
+export function addDrop(d: Drop): Promise<void> {
+  return transaction(() => write([d, ...loadDrops().filter((x) => x.id !== d.id)]));
+}
 
 export type SaveResult = { ok: true; drop: Drop } | { ok: false; current: Drop | null };
 
 /**
- * Persists ONE record. `baseRev` is the revision the edit was made against;
- * if the stored record has moved on (e.g. confirmed in another tab) the edit
- * is rejected, not silently applied.
+ * Persists ONE record atomically: the revision check and the write happen
+ * inside one cross-tab lock, over the freshest stored list, replacing only
+ * this record. `baseRev` is the revision the edit began from; if the stored
+ * record has moved on the edit is rejected, never silently applied.
  */
-export function saveDrop(next: Drop, baseRev: number): SaveResult {
-  const all = loadDrops();
-  const cur = all.find((x) => x.id === next.id) ?? null;
-  if (!cur || cur.rev !== baseRev) return { ok: false, current: cur };
-  const saved = { ...next, rev: baseRev + 1 };
-  write(all.map((x) => (x.id === saved.id ? saved : x)));
-  return { ok: true, drop: saved };
+export function saveDrop(next: Drop, baseRev: number): Promise<SaveResult> {
+  return transaction<SaveResult>(() => {
+    const all = loadDrops();
+    const cur = all.find((x) => x.id === next.id) ?? null;
+    if (!cur || cur.rev !== baseRev) return { ok: false, current: cur };
+    const saved = { ...next, rev: baseRev + 1 };
+    write(all.map((x) => (x.id === saved.id ? saved : x)));
+    return { ok: true, drop: saved };
+  });
 }

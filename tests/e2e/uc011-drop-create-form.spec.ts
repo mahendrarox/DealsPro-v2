@@ -126,3 +126,71 @@ test("[#77 RD-03] customer page is a labelled preview; a fresh browser sees Drop
   await expect(fresh.getByText("Drop not found")).toBeVisible();
   await ctx.close();
 });
+
+async function addDropVia(page: Page, name: string, portion: string) {
+  await page.getByTestId("f-restaurant").fill("Spice House");
+  await page.getByTestId("f-dish").fill(name);
+  await page.getByTestId("f-description").fill("d");
+  await page.getByTestId("f-portion").fill(portion);
+  await page.getByTestId("f-serves").selectOption("4");
+  await page.getByTestId("save-draft").click();
+  await expect(page.getByTestId("drop-list")).toContainText(name);
+}
+const stored = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("hellodrop.drops.v1")!) as Array<{ dishName: string; serves: string; portion: string; restaurantConfirmed: boolean; rev: number }>);
+
+test("[#81 RD-01] competing writes from the same revision: one success, one conflict", async ({ page, context }) => {
+  // both tabs hold revision 0: storage events are blocked so neither refreshes
+  await context.addInitScript(() => {
+    const orig = window.addEventListener.bind(window);
+    window.addEventListener = ((t: string, ...r: unknown[]) => (t === "storage" ? undefined : (orig as (...a: unknown[]) => void)(t, ...r))) as typeof window.addEventListener;
+  });
+  await page.reload();
+  await fill(page);
+  await page.getByTestId("save-draft").click();
+  const b = await context.newPage();
+  await b.goto("/drops");
+  await page.getByTestId("open-review").click();
+  await b.getByTestId("open-review").click();
+  await Promise.all([page.getByTestId("confirm").click(), b.getByTestId("e-serves").selectOption("5")]);
+  await expect.poll(async () => (await page.getByTestId("conflict-notice").count()) + (await b.getByTestId("conflict-notice").count())).toBe(1);
+  const [d] = await stored(page);
+  expect(d.rev).toBe(1);
+  // exactly one change landed: the confirmation or the serves edit, never both lost or both applied
+  expect(d.restaurantConfirmed !== (d.serves !== "4")).toBe(true);
+});
+
+test("[#81 RD-02] edits to different Drops in two tabs both survive reload", async ({ page, context }) => {
+  await addDropVia(page, "Alpha", "p1");
+  await addDropVia(page, "Beta", "p2");
+  const b = await context.newPage();
+  await b.goto("/drops");
+  await expect(b.getByTestId("drop-card")).toHaveCount(2);
+  // list order is newest first: index 0 = Beta, 1 = Alpha
+  await page.getByTestId("open-review").nth(0).click();
+  await b.getByTestId("open-review").nth(1).click();
+  await Promise.all([page.getByTestId("e-serves").selectOption("5"), b.getByTestId("e-serves").selectOption("3")]);
+  await expect.poll(async () => (await stored(page)).map((x) => x.serves).sort().join()).toBe("3,5");
+  await page.reload();
+  const all = await stored(page);
+  expect(all.find((x) => x.dishName === "Beta")!.serves).toBe("5");
+  expect(all.find((x) => x.dishName === "Alpha")!.serves).toBe("3");
+  await expect(page.getByTestId("conflict-notice")).toHaveCount(0);
+});
+
+test("[#81 RD-03] storage events on: a mid-edit portion is not re-based onto another tab's confirmation", async ({ page, context }) => {
+  await fill(page);
+  await page.getByTestId("save-draft").click();
+  const b = await context.newPage();
+  await b.goto("/drops");
+  await page.getByTestId("e-portion").fill("");
+  await b.getByTestId("open-review").click();
+  await b.getByTestId("confirm").click();
+  await expect(b.getByTestId("confirmation-state")).toHaveText("Restaurant confirmed");
+  await expect(page.getByTestId("confirmation-state")).toHaveText("Restaurant confirmed"); // A heard the storage event
+  await page.getByTestId("e-portion").fill("replacement portion");
+  await expect(page.getByTestId("conflict-notice")).toBeVisible();
+  await page.reload();
+  const [d] = await stored(page);
+  expect(d.portion).toBe("2 lb rice, 1 lb curry");
+  expect(d.restaurantConfirmed).toBe(true);
+});
