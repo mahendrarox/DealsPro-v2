@@ -19,6 +19,9 @@ export function DropsView() {
   const [editBase, setEditBase] = useState<Drop | null>(null);
   /** Latest displayed records, and this tab's in-flight save (so a second action starts from its result). */
   const dropsRef = useRef<Drop[]>([]);
+  /** Base captured by the money edits queued in this tab, and how many are still queued. */
+  const moneyBase = useRef<Drop | null>(null);
+  const moneyQueued = useRef(0);
   const pending = useRef<Promise<unknown>>(Promise.resolve());
   const show = (all: Drop[]) => { dropsRef.current = all; setDrops(all); };
   useEffect(() => {
@@ -41,16 +44,24 @@ export function DropsView() {
   /** Edits one money/quantity field of the selected Drop; an invalid entry stays in form state only. */
   function editMoney(key: "price" | "regular" | "qty", raw: string) {
     setMoneyDraft((m) => ({ ...m, [key]: raw }));
-    void after(sel!.id, async (cur) => {
-      const base = editBase ?? cur;
+    // The base record + revision are captured HERE, in the input handler, before queuing; a later
+    // revision (e.g. a cross-tab confirmation) must never be adopted by a queued edit.
+    const id = sel!.id;
+    const captured = moneyBase.current ?? editBase ?? sel!;
+    moneyBase.current = captured;
+    moneyQueued.current++;
+    void after(id, async () => {
+      const base = moneyBase.current ?? captured; // this tab's own earlier saves advance it; other tabs' never do
       if (!editBase) setEditBase(base);
       const v = key === "qty" ? parseQuantity(raw) : parseMoneyToCents(raw);
       if (v === null || v === 0) return false;
       const patch = key === "price" ? { priceCents: v } : key === "regular" ? { regularPriceCents: v } : { maxQty: v };
-      const ok = await update(editDrop(base, patch), base);
-      if (ok) { setMoneyDraft((m) => { const { [key]: _, ...rest } = m; return rest; }); setEditBase(null); }
+      const next = editDrop(base, patch);
+      const ok = await update(next, base);
+      if (ok) { moneyBase.current = { ...next, rev: base.rev + 1 }; setMoneyDraft((m) => { const { [key]: _, ...rest } = m; return rest; }); setEditBase(null); }
+      else moneyBase.current = null;
       return ok;
-    });
+    }).finally(() => { if (--moneyQueued.current <= 0) { moneyQueued.current = 0; moneyBase.current = null; } });
   }
   const set = (k: keyof typeof blank) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
 
