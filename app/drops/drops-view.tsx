@@ -41,8 +41,8 @@ export function DropsView() {
   /** Edits one money/quantity field of the selected Drop; an invalid entry stays in form state only. */
   function editMoney(key: "price" | "regular" | "qty", raw: string) {
     setMoneyDraft((m) => ({ ...m, [key]: raw }));
-    void after(sel!.id, async (cur) => {
-      const base = editBase ?? cur;
+    const base = editBase ?? sel!; // revision captured here, before queuing, so a queued edit never adopts a later one
+    void after(base.id, async () => {
       if (!editBase) setEditBase(base);
       const v = key === "qty" ? parseQuantity(raw) : parseMoneyToCents(raw);
       if (v === null || v === 0) return false;

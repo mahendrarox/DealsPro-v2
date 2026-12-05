@@ -305,3 +305,59 @@ test("[#80 RD-06] a price change in one tab and a quantity change in the other: 
   const d = (await storedAll(page))[0];
   expect([d.priceCents, d.maxQty, d.rev]).toEqual([2600, 20, 1]);
 });
+
+/** Holds the cross-tab save lock in this tab so the next saves queue up; returns a release function. */
+async function holdLock(page: Page) {
+  await page.evaluate(() => new Promise<void>((ready) => {
+    void navigator.locks.request("hellodrop.drops.lock", () => new Promise<void>((release) => { (window as unknown as { __release: () => void }).__release = release; ready(); }));
+  }));
+  return () => page.evaluate(() => (window as unknown as { __release: () => void }).__release());
+}
+
+test("[#85 RD-01] [#85 RD-02] a money edit queued behind a pending save, with another tab confirming in between, shows a conflict and keeps the confirmation", async ({ page, context }) => {
+  await fill(page);
+  await page.getByTestId("save-draft").click();
+  const b = await context.newPage();
+  await b.goto("/drops");
+  const release = await holdLock(page);
+  // tab 1: a save is pending (serves), and a money edit is queued behind it
+  await page.getByTestId("e-serves").selectOption("5");
+  await page.getByTestId("e-price").fill("26.00");
+  // tab 2 confirms in between
+  await b.evaluate(() => {
+    const all = JSON.parse(localStorage.getItem("hellodrop.drops.v1")!);
+    all[0] = { ...all[0], rev: all[0].rev + 1, restaurantConfirmed: true, confirmationVoided: false };
+    localStorage.setItem("hellodrop.drops.v1", JSON.stringify(all));
+  });
+  await release();
+  await expect(page.getByTestId("conflict-notice")).toBeVisible();
+  await expect(page.getByTestId("confirmation-state")).toHaveText("Restaurant confirmed");
+  await page.waitForTimeout(300);
+  const [d] = await storedAll(page);
+  expect([d.priceCents, d.serves, d.restaurantConfirmed, d.rev]).toEqual([2400, "4", true, 1]);
+});
+
+test("[#85 RD-01] a money edit queued behind a pending save with no other tab: nothing is silently lost, a notice is shown", async ({ page }) => {
+  await fill(page);
+  await page.getByTestId("save-draft").click();
+  const release = await holdLock(page);
+  await page.getByTestId("e-serves").selectOption("5");
+  await page.getByTestId("e-price").fill("26.00");
+  await release();
+  await expect(page.getByTestId("conflict-notice")).toBeVisible();
+  const [d] = await storedAll(page);
+  expect([d.serves, d.priceCents, d.rev]).toEqual(["5", 2400, 1]);
+});
+
+test("[#85 RD-04] a saved video shows as the Drop's hero on card, review and customer page", async ({ page }) => {
+  await fill(page);
+  await page.getByTestId("f-media").setInputFiles({ name: "dish.mp4", mimeType: "video/mp4", buffer: Buffer.from("00") });
+  await expect(page.getByTestId("media-selected")).toContainText("dish.mp4");
+  await page.getByTestId("save-draft").click();
+  await expect(page.getByTestId("drop-card")).toHaveCount(1);
+  expect((await storedAll(page))[0].mediaKind).toBe("video");
+  await expect(page.getByTestId("drop-card").locator("video[data-testid=hero-media]")).toHaveAttribute("src", /^data:video\/mp4/);
+  await expect(page.getByTestId("drop-review").locator("video[data-testid=hero-media]")).toBeVisible();
+  await page.getByTestId("open-customer").click();
+  await expect(page.getByTestId("hero").locator("video[data-testid=hero-media]")).toBeVisible();
+});
